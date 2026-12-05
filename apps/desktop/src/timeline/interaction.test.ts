@@ -109,6 +109,42 @@ function successResult(): CommandResultDto {
 }
 
 describe("commit-on-release clip movement", () => {
+  it("rejects drag commits during a switch and protects the whole reconciliation", async () => {
+    const projectStore = createProjectStore();
+    const transientStore = createTransientStore();
+    projectStore.applySnapshot(snapshot(7));
+    const executeEditCommand = vi.fn().mockResolvedValue(successResult());
+    let finish!: () => void;
+    const reconcile = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const create = () => createMoveClipInteraction({
+      sequenceId: "sequence-1", trackId: "track-1", clipId: "clip-1",
+      confirmedTimelineStartUs: 1_000_000, projectStore, transientStore,
+      executeEditCommand, reconcileCommandResult: reconcile,
+      requestIdFactory: () => "request-1",
+    });
+    const blocked = create();
+    blocked.begin();
+    blocked.preview(2_000_000);
+    const release = projectStore.tryBeginProjectSwitch()!;
+    expect((await blocked.commit()).kind).toBe("rejected");
+    expect(executeEditCommand).not.toHaveBeenCalled();
+    release();
+
+    const allowed = create();
+    allowed.begin();
+    allowed.preview(2_000_000);
+    const pending = allowed.commit();
+    await Promise.resolve();
+    try {
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      expect(projectStore.tryBeginProjectSwitch()).toBeNull();
+    } finally { finish(); }
+    expect((await pending).kind).toBe("committed");
+    const next = projectStore.tryBeginProjectSwitch()!;
+    expect(next).toBeTypeOf("function");
+    next();
+  });
+
   it("keeps 100 pointer moves transient and sends exactly one MoveClip on pointer-up", async () => {
     const projectStore = createProjectStore();
     const transientStore = createTransientStore();

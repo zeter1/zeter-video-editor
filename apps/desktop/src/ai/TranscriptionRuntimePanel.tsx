@@ -21,6 +21,7 @@ import {
 interface TranscriptionRuntimePanelProps {
   mediaId: MediaId | null;
   sequenceId: SequenceId | null;
+  beginProjectMutation?: () => (() => void) | null;
   onApplied: (result: CommandResultDto) => Promise<void>;
   onError: (message: string) => void;
 }
@@ -46,6 +47,7 @@ function errorMessage(error: unknown, fallback: string): string {
 export function TranscriptionRuntimePanel({
   mediaId,
   sequenceId,
+  beginProjectMutation,
   onApplied,
   onError,
 }: TranscriptionRuntimePanelProps) {
@@ -167,6 +169,8 @@ export function TranscriptionRuntimePanel({
       return;
     }
 
+    const release = beginProjectMutation ? beginProjectMutation() : () => {};
+    if (!release) return;
     applyingRef.current = true;
     setApplying(true);
     const generation = generationRef.current;
@@ -183,6 +187,7 @@ export function TranscriptionRuntimePanel({
         onError(errorMessage(error, "Automatic subtitles could not be applied."));
       }
     } finally {
+      release();
       applyingRef.current = false;
       // A pending Apply for the previous clip must not lock this panel forever.
       setApplying(false);

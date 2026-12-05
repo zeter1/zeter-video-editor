@@ -30,6 +30,32 @@ function commandResult(revision: number): CommandResultDto {
 }
 
 describe("project/transient state boundaries", () => {
+  it("holds switch exclusion across snapshots until all mutation leases end", () => {
+    const store = createProjectStore();
+    store.applySnapshot(snapshot(7));
+    const first = store.tryBeginMutation()!;
+    const second = store.tryBeginMutation()!;
+    expect(first).toBeTypeOf("function");
+    expect(second).toBeTypeOf("function");
+    expect(store.tryBeginProjectSwitch()).toBeNull();
+    store.applySnapshot(snapshot(8));
+    first();
+    first();
+    expect(store.tryBeginProjectSwitch()).toBeNull();
+    second();
+    const release = store.tryBeginProjectSwitch()!;
+    expect(release).toBeTypeOf("function");
+    expect(store.tryBeginMutation()).toBeNull();
+    store.applySnapshot(snapshot(0));
+    expect(store.tryBeginMutation()).toBeNull();
+    expect(store.tryBeginProjectSwitch()).toBeNull();
+    release();
+    release();
+    const next = store.tryBeginMutation()!;
+    expect(next).toBeTypeOf("function");
+    next();
+  });
+
   it("keeps drag, selection, hover and zoom separate from committed project revision", () => {
     const projectStore = createProjectStore();
     const transientStore = createTransientStore();

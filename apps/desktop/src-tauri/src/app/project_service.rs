@@ -89,6 +89,21 @@ impl ProjectService {
         self.snapshot()
     }
 
+    /// Build and persist the candidate before replacing the current editor.
+    /// A collision or write error leaves the current project and history intact.
+    pub fn create_new_at(
+        &mut self,
+        name: &str,
+        path: &Path,
+    ) -> Result<ProjectSnapshotDto, AppError> {
+        let mut candidate = Self::empty();
+        let snapshot = candidate.create_new(name)?;
+        project_io::save_new_atomic(path, &snapshot.project, snapshot.revision)?;
+        candidate.project_path = Some(path.to_path_buf());
+        *self = candidate;
+        Ok(snapshot)
+    }
+
     pub fn from_project(project: Project, revision: ProjectRevision) -> Result<Self, AppError> {
         Ok(Self {
             editor: Some(Editor::from_revision(project, revision)?),
@@ -459,7 +474,7 @@ impl ProjectService {
 
 const MEDIA_DURATION_TOLERANCE_US: i64 = 10_000;
 
-fn validate_project_media<F>(
+pub(crate) fn validate_project_media<F>(
     project: &mut Project,
     project_dir: &Path,
     probe: &mut F,

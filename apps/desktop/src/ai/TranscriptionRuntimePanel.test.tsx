@@ -6,6 +6,7 @@ import {
   startTranscription, getTranscriptionResult, applyTranscription,
 } from "../ipc/transcription";
 import { TranscriptionRuntimePanel } from "./TranscriptionRuntimePanel";
+import { createProjectStore } from "../state/projectStore";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
@@ -28,6 +29,35 @@ const transcript = {
 beforeEach(() => vi.resetAllMocks());
 
 describe("modern local transcription review-before-apply", () => {
+  it("excludes project switches until native subtitle apply and reconciliation end", async () => {
+    const store = createProjectStore();
+    vi.mocked(startTranscription).mockResolvedValue({
+      job_id: "job-lock", state: "Completed",
+    } as Awaited<ReturnType<typeof startTranscription>>);
+    vi.mocked(getTranscriptionResult).mockResolvedValue(transcript);
+    vi.mocked(applyTranscription).mockResolvedValue({
+      request_id: "apply", revision: 5, changed_entities: [],
+    });
+    let finish!: () => void;
+    const onApplied = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<TranscriptionRuntimePanel mediaId="media-1" sequenceId="sequence-1"
+      beginProjectMutation={store.tryBeginMutation} onApplied={onApplied} onError={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Generate subtitles" }));
+    await screen.findByText("Проверка");
+    const release = store.tryBeginProjectSwitch()!;
+    fireEvent.click(screen.getByRole("button", { name: "Apply subtitles" }));
+    expect(applyTranscription).not.toHaveBeenCalled();
+    release();
+    fireEvent.click(screen.getByRole("button", { name: "Apply subtitles" }));
+    await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1));
+    try {
+      expect(store.tryBeginProjectSwitch()).toBeNull();
+    } finally { await act(async () => finish()); }
+    const next = store.tryBeginProjectSwitch()!;
+    expect(next).toBeTypeOf("function");
+    next();
+  });
+
   it("uses native Windows pickers for a missing Whisper model and passes both chosen paths to Rust", async () => {
     vi.mocked(startTranscription)
       .mockRejectedValueOnce({

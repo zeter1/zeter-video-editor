@@ -8,6 +8,7 @@ interface AiWorkspaceProps {
   onCommit: (command: EditCommand) => Promise<boolean>;
   mediaId?: MediaId | null;
   selectedClipId?: ClipId | null;
+  beginProjectMutation?: () => (() => void) | null;
   onTranscriptionApplied?: (result: CommandResultDto) => Promise<void>;
   onTranscriptionError?: (message: string) => void;
   highlightsContent?: ReactNode;
@@ -21,7 +22,7 @@ function parseTimeUs(seconds: string): number | null {
   return Number.isSafeInteger(result) ? result : null;
 }
 
-export function AiWorkspace({ sequence, playheadTimeUs, onCommit, mediaId, selectedClipId, onTranscriptionApplied, onTranscriptionError, highlightsContent }: AiWorkspaceProps) {
+export function AiWorkspace({ sequence, playheadTimeUs, onCommit, mediaId, selectedClipId, beginProjectMutation, onTranscriptionApplied, onTranscriptionError, highlightsContent }: AiWorkspaceProps) {
   const [text, setText] = useState("");
   const [start, setStart] = useState(() => (playheadTimeUs / 1_000_000).toFixed(2));
   const [end, setEnd] = useState(() => (playheadTimeUs / 1_000_000 + 2).toFixed(2));
@@ -77,6 +78,7 @@ export function AiWorkspace({ sequence, playheadTimeUs, onCommit, mediaId, selec
           key={`${sequence.id}:${selectedClipId}:${mediaId}`}
           mediaId={mediaId}
           sequenceId={sequence.id}
+          beginProjectMutation={beginProjectMutation}
           onApplied={onTranscriptionApplied}
           onError={onTranscriptionError}
         />

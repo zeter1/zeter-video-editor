@@ -25,7 +25,11 @@ pub(crate) fn encode(
 
 pub fn load(path: &Path) -> Result<LoadedProject, ProjectIoError> {
     let bytes = std::fs::read(path)?;
-    let mut raw: serde_json::Value = serde_json::from_slice(&bytes)?;
+    decode(&bytes)
+}
+
+pub fn decode(bytes: &[u8]) -> Result<LoadedProject, ProjectIoError> {
+    let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
     let schema_version: u32 = serde_json::from_value(raw["schema_version"].clone())?;
     let migrated_version = migrate_to_current(&mut raw, schema_version)?;
     let envelope: ProjectEnvelope = serde_json::from_value(raw)?;

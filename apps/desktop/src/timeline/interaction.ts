@@ -122,6 +122,11 @@ export function createMoveClipInteraction(options: MoveClipInteractionOptions) {
         command,
       };
 
+      const release = options.projectStore.tryBeginMutation();
+      if (!release) {
+        options.transientStore.endClipDrag();
+        return { kind: "rejected", error: asAppError(new Error("Project switch in progress.")) };
+      }
       try {
         const result = await options.executeEditCommand(request);
         await options.reconcileCommandResult(options.projectStore, result);
@@ -132,7 +137,7 @@ export function createMoveClipInteraction(options: MoveClipInteractionOptions) {
         options.transientStore.endClipDrag();
         options.projectStore.setError(typed.message);
         return { kind: "rejected", error: typed };
-      }
+      } finally { release(); }
     },
 
     cancel(): void {
@@ -166,6 +171,8 @@ export async function commitTimelineCommand(
     command: options.command,
   };
 
+  const release = options.projectStore.tryBeginMutation();
+  if (!release) return { kind: "rejected", error: asAppError(new Error("Project switch in progress.")) };
   try {
     const result = await options.executeEditCommand(request);
     await options.reconcileCommandResult(options.projectStore, result);
@@ -174,5 +181,5 @@ export async function commitTimelineCommand(
     const typed = asAppError(error);
     options.projectStore.setError(typed.message);
     return { kind: "rejected", error: typed };
-  }
+  } finally { release(); }
 }

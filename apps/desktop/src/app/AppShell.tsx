@@ -12,6 +12,11 @@ import type { HighlightCandidateView } from "../ai/HighlightsPanel";
 import { createShortSequenceFromClip, portraitCropForMedia } from "../ai/shortReframe";
 import { shortPreviewSourceTimeUs } from "../ai/shortCropPreview";
 import { createEmptySequence, resolveSequence } from "./sequenceWorkspace";
+import { ProjectHome } from "./ProjectHome";
+import { UnsavedProjectDialog, type UnsavedChoice } from "./UnsavedProjectDialog";
+import { libraryError, projectLibrary, type LibraryLocation, type RelocateRequest, type Relocation } from "./projectLibraryClient";
+import { RECENT_PROJECTS_KEY, readRecentProjects, recentFromSnapshot, rememberRecentProject, removeRecentProject, replaceMissingRecentProject, relocateRecentProjects, type RecentProject } from "./recentProjects";
+import "./projectHome.css";
 import { InspectorPanel } from "../components/InspectorPanel";
 import { ErrorDialog } from "../errors/ErrorDialog";
 import type { RecoveryAction } from "../errors/actions";
@@ -55,6 +60,7 @@ interface AppShellProps {
   projectStore?: ProjectStore;
   transientStore?: TransientStore;
   actions?: AppShellActions;
+  showProjectHome?: boolean;
 }
 
 function requestId(): RequestId {
@@ -119,11 +125,106 @@ export function AppShell({
   projectStore = defaultProjectStore,
   transientStore = defaultTransientStore,
   actions,
+  showProjectHome = false,
 }: AppShellProps) {
   const projectState = useProjectStore(projectStore);
   const transient = useTransientStore(transientStore);
   const [projectPath, setProjectPath] = useState<string | null>(null);
+  const [homeReady, setHomeReady] = useState(false);
+  const [historyReady, setHistoryReady] = useState(!showProjectHome || !isTauri());
+  const [homeVisible, setHomeVisible] = useState(false);
+  const [savedRevision, setSavedRevision] = useState<number | null>(null);
+  const [homeBusy, setHomeBusy] = useState(false);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const homeOperationRef = useRef(false);
+  const switchReleaseRef = useRef<(() => void) | null>(null);
+  const [switchPending, setSwitchPending] = useState(false);
+  const [dirtyDecision, setDirtyDecision] = useState<string | null>(null);
+  const decisionRef = useRef<((choice: UnsavedChoice) => void) | null>(null);
+
+  useEffect(() => () => { decisionRef.current?.("cancel"); decisionRef.current = null; }, []);
+
+  function resolveDirtyChoice(choice: UnsavedChoice): void {
+    const resolve = decisionRef.current;
+    decisionRef.current = null;
+    setDirtyDecision(null);
+    resolve?.(choice);
+  }
+  const [recentHistory, setRecentHistory] = useState(() => {
+    if (!showProjectHome || isTauri()) return { records: [] as RecentProject[], warning: false };
+    try {
+      return { records: readRecentProjects(localStorage.getItem(RECENT_PROJECTS_KEY)), warning: false };
+    } catch {
+      return { records: [] as RecentProject[], warning: true };
+    }
+  });
+  const recentHistoryRef = useRef(recentHistory.records);
+
+  useEffect(() => {
+    if (!showProjectHome || !isTauri()) return;
+    let cancelled = false;
+    void projectLibrary.readState("recent").then(raw => {
+      if (cancelled) return;
+      const records = readRecentProjects(raw);
+      recentHistoryRef.current = records;
+      setRecentHistory({ records, warning: false });
+    }).catch(() => {
+      if (!cancelled) setRecentHistory({ records: [], warning: true });
+    }).finally(() => { if (!cancelled) setHistoryReady(true); });
+    return () => { cancelled = true; };
+  }, [showProjectHome]);
+
+  async function updateRecentHistory(records: RecentProject[]): Promise<void> {
+    if (!showProjectHome) return;
+    recentHistoryRef.current = records;
+    let warning = false;
+    try {
+      if (isTauri()) await projectLibrary.writeState("recent", JSON.stringify(records));
+      else localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(records));
+    } catch {
+      warning = true;
+    }
+    setRecentHistory({ records, warning });
+  }
+
+  async function recordRecent(path: string, snapshot: import("../generated/ipc").ProjectSnapshotDto, missingPath?: string): Promise<void> {
+    if (showProjectHome) {
+      const record = recentFromSnapshot(path, snapshot);
+      await updateRecentHistory(missingPath === undefined
+        ? rememberRecentProject(recentHistoryRef.current, record)
+        : replaceMissingRecentProject(recentHistoryRef.current, missingPath, record));
+    }
+  }
+
+  async function runHomeOperation(operation: () => Promise<void>): Promise<void> {
+    if (!homeReady || !historyReady || homeOperationRef.current) return;
+    homeOperationRef.current = true;
+    setHomeBusy(true);
+    setHomeError(null);
+    try { await operation(); }
+    finally {
+      switchReleaseRef.current?.();
+      switchReleaseRef.current = null;
+      setSwitchPending(false);
+      homeOperationRef.current = false;
+      setHomeBusy(false);
+    }
+  }
+
+  function lockProjectSwitch(): boolean {
+    if (switchReleaseRef.current) return true;
+    const release = projectStore.tryBeginProjectSwitch();
+    if (!release) {
+      setHomeError("Дождитесь завершения изменения проекта и повторите действие.");
+      return false;
+    }
+    switchReleaseRef.current = release;
+    setSwitchPending(true);
+    return true;
+  }
   const [pendingOpenPath, setPendingOpenPath] = useState<string | null>(null);
+  const pendingMissingRecent = useRef<string | undefined>(undefined);
+  const pendingOpenSource = useRef<{ projectId: string | null; revision: number | null } | null>(null);
   const [openError, setOpenError] = useState<AppErrorDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [exportStarting, setExportStarting] = useState(false);
@@ -147,6 +248,8 @@ export function AppShell({
   const pasteShortcutPending = useRef(false);
 
   const project = projectState.snapshot?.project ?? null;
+  const isProjectHome = showProjectHome && (!project || homeVisible);
+  const hasUnsavedProject = !!project && (savedRevision === null || savedRevision !== projectState.revision || projectState.syncStatus !== "synced");
   const activeSequence = resolveSequence(project?.sequences ?? [], transient.selectedSequenceId);
   const selectedClipContext = useMemo(
     () => findSelectedClipContext(activeSequence, transient.selectedClipId),
@@ -170,6 +273,8 @@ export function AppShell({
   async function applyToolbarMutation(
     mutation: () => Promise<import("../generated/ipc").CommandResultDto>,
   ): Promise<void> {
+    const release = projectStore.tryBeginMutation();
+    if (!release) return;
     try {
       const result = await mutation();
       await client.reconcileCommandResult(projectStore, result);
@@ -177,17 +282,18 @@ export function AppShell({
       projectStore.setError(
         error instanceof Error ? error.message : "Project operation failed.",
       );
-    }
+    } finally { release(); }
   }
 
   async function handleEditCommand(command: EditCommand): Promise<boolean> {
     const revision = projectStore.getState().revision;
-    if (revision === null) {
-      projectStore.setError("Open a project before editing.");
-      return false;
-    }
-
+    const release = projectStore.tryBeginMutation();
+    if (!release) return false;
     try {
+      if (revision === null) {
+        projectStore.setError("Open a project before editing.");
+        return false;
+      }
       const result = await client.executeEditCommand({
         request_id: requestId(),
         expected_revision: revision,
@@ -200,7 +306,7 @@ export function AppShell({
         error instanceof Error ? error.message : "Edit operation failed.",
       );
       return false;
-    }
+    } finally { release(); }
   }
 
   async function handleCreateSequence(): Promise<void> {
@@ -380,6 +486,8 @@ export function AppShell({
         return;
       }
     }
+    const release = projectStore.tryBeginMutation();
+    if (!release) return;
     creatingShortRef.current = true;
     setCreatingShort(true);
     try {
@@ -413,6 +521,7 @@ export function AppShell({
       projectStore.setError(appError(error)?.message ??
         (error instanceof Error ? error.message : "Не удалось создать Short из хайлайта."));
     } finally {
+      release();
       creatingShortRef.current = false;
       setCreatingShort(false);
       setShortLoop(null);
@@ -426,50 +535,137 @@ export function AppShell({
     void Promise.resolve().then(() => client.projectSnapshot()).then((snapshot) => {
       if (!cancelled && snapshot && projectStore.getState().revision === null)
         projectStore.applySnapshot(snapshot);
-    }).catch(() => { /* first launch has no active project */ });
+    }).catch(() => { /* first launch has no active project */ }).finally(() => {
+      if (!cancelled) setHomeReady(true);
+    });
     return () => { cancelled = true; };
   }, [client, projectStore]);
 
-  async function handleNew(): Promise<void> {
-    if (projectStore.getState().snapshot &&
-        !window.confirm("Создать новый проект? Несохранённые изменения будут потеряны.")) return;
-    const name = window.prompt("Название проекта", "Новый проект");
-    if (!name?.trim()) return;
+  async function allowProjectSwitch(): Promise<boolean> {
+    if (!lockProjectSwitch()) return false;
+    const current = projectStore.getState();
+    if (!current.snapshot) return true;
+    if (current.pendingRevision !== null) {
+      setHomeError("Дождитесь завершения изменения проекта.");
+      return false;
+    }
+    if (savedRevision !== null && savedRevision === current.revision && current.syncStatus === "synced") return true;
+    if (decisionRef.current) return false;
+    const choice = await new Promise<UnsavedChoice>(resolve => {
+      decisionRef.current = resolve;
+      setDirtyDecision(current.snapshot!.project.name);
+    });
+    if (choice === "cancel") return false;
+    if (choice === "save") return handleSave();
+    return true;
+  }
+
+  async function handleCloseActive(): Promise<void> {
+    if (!await allowProjectSwitch()) return;
+    const snapshot = projectStore.getState().snapshot;
+    if (!snapshot) return;
     try {
-      projectStore.applySnapshot(await client.projectNew(name.trim()));
+      await projectLibrary.close(snapshot.project.id, snapshot.revision);
+      projectStore.clear();
       transientStore.reset();
+      clipClipboardRef.current = null;
       setProjectPath(null);
-      setPendingOpenPath(null);
+      setSavedRevision(null);
+      setHomeVisible(false);
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
       setOpenError(null);
+      setAiOpen(false);
+      setShortSource(null);
+      setShortLoop(null);
+    } catch (error) { setHomeError(libraryError(error)); }
+  }
+
+  async function handleRelocate(request: RelocateRequest): Promise<Relocation> {
+    if (!homeReady || !historyReady || homeOperationRef.current) throw new Error("Библиотека занята.");
+    homeOperationRef.current = true;
+    setHomeBusy(true);
+    setHomeError(null);
+    try {
+      const result = await projectLibrary.relocate(request);
+      await updateRecentHistory(relocateRecentProjects(recentHistoryRef.current, result.oldPath, result.newPath, result.folder));
+      return result;
+    } finally { homeOperationRef.current = false; setHomeBusy(false); }
+  }
+
+  async function handleCreateInLibrary(location: LibraryLocation, name: string): Promise<void> {
+    if (!await allowProjectSwitch()) return;
+    try {
+      const { path, snapshot } = await projectLibrary.createProject(location, name);
+      projectStore.applySnapshot(snapshot);
+      transientStore.reset();
+      setProjectPath(path);
+      setSavedRevision(snapshot.revision);
+      setHomeVisible(false);
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
+      setOpenError(null);
+      await recordRecent(path, snapshot);
     } catch (error) {
-      projectStore.setError(appError(error)?.message ?? "Не удалось создать проект.");
+      setHomeError(libraryError(error));
     }
   }
 
-  async function handleOpen(): Promise<void> {
+  async function handleNew(requestedName?: string): Promise<void> {
+    const name = requestedName ?? window.prompt("Название проекта", "Новый проект");
+    if (!name?.trim()) return;
+    if (showProjectHome) {
+      if (!await allowProjectSwitch()) return;
+    } else if (projectStore.getState().snapshot &&
+        !window.confirm("Создать новый проект? Несохранённые изменения будут потеряны.")) return;
+    try {
+      projectStore.applySnapshot(await client.projectNew(name.trim()));
+      setSavedRevision(null);
+      setHomeVisible(false);
+      transientStore.reset();
+      setProjectPath(null);
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
+      setOpenError(null);
+    } catch (error) {
+      const message = appError(error)?.message ?? "Не удалось создать проект.";
+      if (isProjectHome) setHomeError(message); else projectStore.setError(message);
+    }
+  }
+
+  async function handleOpen(recentPath?: string, missingPath?: string): Promise<void> {
     if (actions) { actions.openProject(); return; }
     try {
-      const path = await openDialog({ title: "Открыть проект", multiple: false,
+      const path = recentPath ?? await openDialog({ title: missingPath ? "Найти перемещённый проект" : "Открыть проект", multiple: false,
         filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
       if (!path || Array.isArray(path)) return;
+      if (showProjectHome && !await allowProjectSwitch()) return;
+      const source = projectStore.getState();
       try {
-        projectStore.applySnapshot(await client.projectOpen(path));
+        const snapshot = await client.projectOpen(path);
+        projectStore.applySnapshot(snapshot);
+        await recordRecent(path, snapshot, missingPath);
+        setSavedRevision(snapshot.revision);
+        setHomeVisible(false);
         transientStore.reset();
         setProjectPath(path);
-        setPendingOpenPath(null);
+        setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
         setOpenError(null);
       } catch (error) {
         const typed = appError(error);
         if (typed?.category === "Project" &&
             (typed.code === "missing_media" || typed.code === "media_identity_mismatch")) {
+          pendingMissingRecent.current = missingPath;
+          pendingOpenSource.current = { projectId: source.snapshot?.project.id ?? null, revision: source.revision };
           setPendingOpenPath(path);
           setOpenError(typed);
         } else {
-          projectStore.setError(typed?.message ?? "Не удалось открыть проект.");
+          const message = recentPath
+            ? "Не удалось открыть сохранённый проект. Проверьте путь или выберите файл через «Открыть проект»."
+            : typed?.message ?? "Не удалось открыть проект.";
+          if (isProjectHome) setHomeError(message); else projectStore.setError(message);
         }
       }
     } catch {
-      projectStore.setError("Не удалось открыть окно выбора проекта.");
+      if (isProjectHome) setHomeError("Не удалось открыть окно выбора проекта.");
+      else projectStore.setError("Не удалось открыть окно выбора проекта.");
     }
   }
 
@@ -477,9 +673,26 @@ export function AppShell({
     if (action !== "relink-media" || !pendingOpenPath) {
       return;
     }
+    const authorization = pendingOpenSource.current;
     const replacementPath = await openDialog({ title: "Указать исходный файл", multiple: false });
     if (!replacementPath || Array.isArray(replacementPath)) {
       return;
+    }
+
+    if (showProjectHome) {
+      // The failed Open did not replace the active project. Its discard/save
+      // decision cannot authorize a different project or a later revision.
+      if (!authorization || pendingOpenSource.current !== authorization || !lockProjectSwitch()) return;
+      const current = projectStore.getState();
+      if (current.pendingRevision !== null ||
+          (current.snapshot?.project.id ?? null) !== authorization.projectId ||
+          current.revision !== authorization.revision) {
+        if (!await allowProjectSwitch()) return;
+        const after = projectStore.getState();
+        if (pendingOpenSource.current !== authorization ||
+            after.snapshot?.project.id !== current.snapshot?.project.id ||
+            after.revision !== current.revision || after.pendingRevision !== null) return;
+      }
     }
 
     try {
@@ -490,7 +703,11 @@ export function AppShell({
       projectStore.applySnapshot(snapshot);
       transientStore.reset();
       setProjectPath(pendingOpenPath);
-      setPendingOpenPath(null);
+      // Relink changes the loaded project; it is not saved until explicit Save.
+      setSavedRevision(null);
+      setHomeVisible(false);
+      await recordRecent(pendingOpenPath, snapshot, pendingMissingRecent.current);
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
       setOpenError(null);
     } catch (error) {
       const typed = appError(error);
@@ -608,7 +825,13 @@ export function AppShell({
     const supported = new Set(["mp4","mov","mkv","avi","webm","mp3","wav","flac","aac","m4a",
       "ogg","opus","png","jpg","jpeg","gif","bmp","webp"]);
     const selected = paths.filter((path) => supported.has(path.split(".").pop()?.toLowerCase() ?? ""));
-    if (!selected.length) { projectStore.setError("Выберите видео, аудио или изображение."); return; }
+    const release = projectStore.tryBeginMutation();
+    if (!release) return;
+    if (!selected.length) {
+      release();
+      projectStore.setError("Выберите видео, аудио или изображение.");
+      return;
+    }
     setBusy(true);
     try {
       if (projectStore.getState().revision === null) {
@@ -635,7 +858,7 @@ export function AppShell({
       }
     } catch (error) {
       projectStore.setError(appError(error)?.message ?? (error instanceof Error ? error.message : "Ошибка импорта."));
-    } finally { setBusy(false); }
+    } finally { release(); setBusy(false); }
   }
 
   useEffect(() => {
@@ -643,13 +866,16 @@ export function AppShell({
     let disposed = false;
     let off: (() => void) | null = null;
     void getCurrentWebview().onDragDropEvent((event) => {
-      if (event.payload.type === "drop") void importPaths(event.payload.paths);
+      if (event.payload.type === "drop" &&
+          !isProjectHome && (!showProjectHome || projectStore.getState().snapshot)) void importPaths(event.payload.paths);
     }).then((unlisten) => { if (disposed) unlisten(); else off = unlisten; })
       .catch(() => projectStore.setError("Не удалось включить перетаскивание файлов."));
     return () => { disposed = true; off?.(); };
-  }, [client, projectStore]);
+  }, [client, projectStore, showProjectHome, isProjectHome]);
 
   async function handleImport(): Promise<void> {
+    const release = projectStore.tryBeginMutation();
+    if (!release) return;
     const intendedSequenceId = resolveSequence(
       projectStore.getState().snapshot?.project.sequences ?? [],
       transientStore.getState().selectedSequenceId,
@@ -660,18 +886,34 @@ export function AppShell({
           "mp3","wav","flac","aac","m4a","ogg","opus","png","jpg","jpeg","gif","bmp","webp"] }] });
       if (files) await importPaths(Array.isArray(files) ? files : [files], intendedSequenceId);
     } catch { projectStore.setError("Не удалось выбрать файлы."); }
+    finally { release(); }
   }
 
-  async function handleSave(): Promise<void> {
-    if (actions) { actions.saveProject(); return; }
-    const path = projectPath ?? await saveDialog({ title: "Сохранить проект",
-      defaultPath: "Проект.vcut", filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
-    if (!path) return;
+  async function handleSave(): Promise<boolean> {
+    if (actions) { actions.saveProject(); return false; }
+    if (showProjectHome && !lockProjectSwitch()) return false;
     try {
-      projectStore.applySnapshot(await client.projectSave(path));
+      const path = projectPath ?? await saveDialog({ title: "Сохранить проект",
+        defaultPath: "Проект.vcut", filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
+      if (!path) return false;
+      const snapshot = await client.projectSave(path);
+      // A newer reconciled edit may have arrived while the save was in flight.
+      // Never replace that mirror with an older saved revision.
+      const state = projectStore.getState();
+      const current = state.snapshot;
+      if (current?.project.id !== snapshot.project.id) return false;
+      if (current.revision <= snapshot.revision &&
+          (state.pendingRevision === null || state.pendingRevision <= snapshot.revision)) projectStore.applySnapshot(snapshot);
+      await recordRecent(path, snapshot);
+      setSavedRevision(snapshot.revision);
       setProjectPath(path);
+      const after = projectStore.getState();
+      return after.snapshot?.project.id === snapshot.project.id && after.revision === snapshot.revision &&
+        after.pendingRevision === null && after.syncStatus === "synced";
     } catch (error) {
-      projectStore.setError(appError(error)?.message ?? "Не удалось сохранить проект.");
+      const message = appError(error)?.message ?? "Не удалось сохранить проект.";
+      if (isProjectHome) setHomeError(message); else projectStore.setError(message);
+      return false;
     }
   }
 
@@ -781,11 +1023,17 @@ export function AppShell({
       const key = event.key.toLowerCase();
       const control = event.ctrlKey && !event.metaKey;
       const state = projectStore.getState();
+      if (isProjectHome || dirtyDecision !== null || homeBusy || (showProjectHome && !state.snapshot)) return;
       const canMutate = state.revision !== null && state.syncStatus === "synced";
 
       if (control && !event.shiftKey && key === "s") {
         event.preventDefault(); // Never show the browser's Save Page dialog.
-        if (canMutate || actions) void handleSave();
+        if (canMutate || actions) {
+          // Keyboard Save must participate in the same project-operation lock
+          // as toolbar Save/Open/New. Otherwise a switch can race the save.
+          if (showProjectHome) void runHomeOperation(async () => { await handleSave(); });
+          else void handleSave();
+        }
         return;
       }
 
@@ -928,7 +1176,33 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [actions, client, projectPath, projectStore, transientStore]);
+  }, [actions, client, projectPath, projectStore, transientStore, showProjectHome, isProjectHome, dirtyDecision, homeBusy]);
+
+  if (isProjectHome) {
+    return (
+      <main className="project-home-shell theme-dark" data-testid="app-shell" data-theme="dark">
+        <ProjectHome records={recentHistory.records} busy={!homeReady || !historyReady || homeBusy || !!openError}
+          onCreate={name => void runHomeOperation(() => handleNew(name))}
+          onOpen={() => void runHomeOperation(() => handleOpen())}
+          onOpenRecent={path => void runHomeOperation(() => handleOpen(path))}
+          onFindMissing={(path, replacementPath) => void runHomeOperation(() => handleOpen(replacementPath, path))}
+          onRemove={path => void runHomeOperation(() => updateRecentHistory(removeRecentProject(recentHistoryRef.current, path)))}
+          storageWarning={recentHistory.warning}
+          nativeLibrary={isTauri()}
+          onCreateInLibrary={(location, name) => void runHomeOperation(() => handleCreateInLibrary(location, name))}
+          activeProject={project ? { name: project.name, unsaved: hasUnsavedProject } : null}
+          onResume={() => setHomeVisible(false)}
+          onSaveActive={() => void runHomeOperation(async () => { await handleSave(); })}
+          onCloseActive={() => void runHomeOperation(handleCloseActive)}
+          onRelocate={handleRelocate} />
+        {dirtyDecision !== null && <UnsavedProjectDialog name={dirtyDecision} onChoice={resolveDirtyChoice} />}
+        {openError ? <ErrorDialog error={openError}
+          onAction={action => void runHomeOperation(() => handleOpenRecoveryAction(action))}
+          onDismiss={() => { setOpenError(null); setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null; }} />
+          : (homeError ?? projectState.errorMessage) ? <div className="error-banner" role="alert">{homeError ?? projectState.errorMessage}</div> : null}
+      </main>
+    );
+  }
 
   return (
     <main
@@ -938,20 +1212,24 @@ export function AppShell({
     >
       <TopToolbar
         projectName={project?.name ?? null}
+        onHome={showProjectHome ? () => setHomeVisible(true) : undefined}
+        homeDisabled={!historyReady || homeBusy || busy || creatingSequence || creatingShort || addingText || exportStarting ||
+          !!shortSource || !!openError || !!transient.drag || projectState.syncStatus !== "synced"}
         revision={projectState.revision}
         actionsEnabled={actions !== undefined}
-        onNew={() => void handleNew()}
-        onOpen={() => void handleOpen()}
-        onSave={() => void handleSave()}
+        onNew={() => void (showProjectHome ? runHomeOperation(handleNew) : handleNew())}
+        onOpen={() => void (showProjectHome ? runHomeOperation(handleOpen) : handleOpen())}
+        onSave={() => void (showProjectHome ? runHomeOperation(async () => { await handleSave(); }) : handleSave())}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        mutationDisabled={switchPending}
         onExportSupportBundle={() => void handleExportSupportBundle()}
         onExportMp4={() => void handleExportMp4()}
         onExportQueue={() => void handleExportQueue()}
         exportDisabled={exportStarting}
       />
 
-      <div className="sequence-switcher" role="group" aria-label="Работа с последовательностями">
+      <div className="sequence-switcher" role="group" aria-label="Работа с последовательностями" inert={switchPending}>
         <label htmlFor="active-sequence">Последовательность</label>
         <select id="active-sequence" aria-label="Последовательность"
           value={activeSequence?.id ?? ""}
@@ -1065,7 +1343,7 @@ export function AppShell({
           }} />
       ) : null}
 
-      <div className="workspace-grid">
+      <div className="workspace-grid" inert={switchPending} aria-busy={switchPending}>
         <LeftPanel
           media={project?.media ?? []}
           onImport={() => void handleImport()}
@@ -1095,6 +1373,7 @@ export function AppShell({
               selectedClipId={selectedClip?.id ?? null}
               mediaId={selectedClip?.kind === "Video" || selectedClip?.kind === "Audio"
                 ? selectedClip.media_id : null}
+              beginProjectMutation={projectStore.tryBeginMutation}
               onTranscriptionApplied={async (result) => {
                 await client.reconcileCommandResult(projectStore, result);
               }}
@@ -1150,21 +1429,23 @@ export function AppShell({
         />
       </div>
 
+      {dirtyDecision !== null && <UnsavedProjectDialog name={dirtyDecision} onChoice={resolveDirtyChoice} />}
       <JobStatus job={exportJob} client={client} onDismiss={() => setExportJob(null)}
         onOpenQueue={() => void handleExportQueue()} />
 
       {openError ? (
         <ErrorDialog
           error={openError}
-          onAction={(action) => void handleOpenRecoveryAction(action)}
+          onAction={(action) => void (showProjectHome ? runHomeOperation(() => handleOpenRecoveryAction(action)) : handleOpenRecoveryAction(action))}
           onDismiss={() => {
+            if (homeOperationRef.current) return;
             setOpenError(null);
-            setPendingOpenPath(null);
+            setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
           }}
         />
-      ) : projectState.errorMessage ? (
+      ) : (homeError || projectState.errorMessage) ? (
         <div className="error-banner" role="alert">
-          {projectState.errorMessage}
+          {homeError || projectState.errorMessage}
         </div>
       ) : null}
     </main>
