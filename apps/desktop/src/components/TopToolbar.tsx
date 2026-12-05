@@ -5,6 +5,8 @@ interface TopToolbarProps {
   revision: number | null;
   actionsEnabled?: boolean;
   onNew: () => void;
+  onHome?: () => void;
+  homeDisabled?: boolean;
   onOpen: () => void;
   onSave: () => void;
   onUndo: () => void;
@@ -20,6 +22,8 @@ export function TopToolbar({
   revision,
   actionsEnabled = false,
   onNew,
+  onHome,
+  homeDisabled = false,
   onOpen,
   onSave,
   onUndo,
@@ -46,6 +50,7 @@ export function TopToolbar({
         <span className="app-version" aria-label="Версия приложения">v{packageInfo.version}</span>
       </div>
       <div className="toolbar-actions" role="toolbar" aria-label="Project toolbar">
+        {onHome && <button type="button" onClick={onHome} disabled={homeDisabled}>Главная</button>}
         <button type="button" onClick={onNew}>Новый</button>
         <button type="button" aria-label="Open project" onClick={onOpen}>Открыть</button>
         <button

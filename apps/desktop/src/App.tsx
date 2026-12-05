@@ -11,5 +11,5 @@ export function App() {
   const isExportWindow = isTauri()
     ? getCurrentWebview().label === "export-queue"
     : new URLSearchParams(window.location.search).has("export-queue");
-  return isExportWindow ? <ExportTasksWindow /> : <AppShell />;
+  return isExportWindow ? <ExportTasksWindow /> : <AppShell showProjectHome />;
 }

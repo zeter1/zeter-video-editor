@@ -8,6 +8,7 @@ mod ipc;
 mod loudness_ipc;
 mod preview_composite;
 mod preview_stream;
+mod project_library;
 mod runtime_manifest;
 mod short_face_ipc;
 mod transcription_ipc;
@@ -94,6 +95,12 @@ fn main() {
             ipc::project_open_recovery,
             ipc::project_save,
             ipc::project_snapshot,
+            project_library::project_library_list,
+            project_library::project_library_create_folder,
+            project_library::project_library_create_project,
+            project_library::project_library_inspect,
+            project_library::project_library_read_state,
+            project_library::project_library_write_state,
             waveform_ipc::get_audio_waveform,
             loudness_ipc::analyze_audio_loudness,
             short_face_ipc::detect_short_face,
