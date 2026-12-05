@@ -30,6 +30,9 @@
 .project-home-card-details { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .project-home-card-details > span { color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .project-home-card-details small { color: var(--muted); font-size: 12px; }
+.project-home-card-missing { flex-wrap: wrap; }
+.project-home-card-missing .project-home-open-card { min-width: min(230px, 100%); }
+.project-home-recover { flex: 1 0 100%; min-width: 0; box-sizing: border-box; margin: 0; }
 .project-home button.project-home-remove { flex: none; font-size: 12px; cursor: pointer; }
 .project-home-shell { position: relative; width: 100vw; height: 100vh; overflow: hidden; }
 

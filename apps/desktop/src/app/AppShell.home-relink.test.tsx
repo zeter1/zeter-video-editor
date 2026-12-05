@@ -64,6 +64,38 @@ describe("Home missing project recovery", () => {
     expect(store.getState().snapshot).toEqual(snapshot);
   });
 
+  it("recovers a missing recent project from an explicitly entered path without invoking the picker", async () => {
+    const { open, write, store } = await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Указать путь: Old" }));
+    const input = screen.getByRole("textbox", { name: "Новый путь недавнего проекта" });
+    for (const invalid of ["relative.vcut", "C:\\Projects\\wrong.mp4", "https://example.com/a.vcut", "C:\\Projects\\a.vcut:alternate.vcut"]) {
+      fireEvent.change(input, { target: { value: invalid } });
+      expect((screen.getByRole("button", { name: "Восстановить проект" }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    fireEvent.change(input, { target: { value: newPath } });
+    fireEvent.click(screen.getByRole("button", { name: "Отмена восстановления проекта" }));
+    expect(open).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Указать путь: Old" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Новый путь недавнего проекта" }), { target: { value: newPath } });
+    open.mockRejectedValueOnce(new Error("Invalid project"));
+    fireEvent.click(screen.getByRole("button", { name: "Восстановить проект" }));
+    await screen.findByRole("alert");
+    expect(write).not.toHaveBeenCalled();
+    expect(store.getState().snapshot).toBeNull();
+    const retry = screen.getByRole("button", { name: "Восстановить проект" });
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    open.mockResolvedValueOnce(snapshot);
+    fireEvent.click(retry);
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(open.mock.calls).toEqual([[newPath], [newPath]]);
+    expect(picker).not.toHaveBeenCalled();
+    expect(JSON.parse(write.mock.calls[0][1])).toEqual([
+      { path: newPath, name: "Moved", openedAt: expect.any(Number), durationUs: 0 }, unrelated,
+    ]);
+    expect(store.getState().snapshot).toEqual(snapshot);
+  });
+
   it("keeps the previous history entry on cancellation", async () => {
     const { button, open, write } = await setup();
     picker.mockResolvedValueOnce(null);

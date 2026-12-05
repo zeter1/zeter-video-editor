@@ -1123,7 +1123,7 @@ export function AppShell({
           onCreate={name => void runHomeOperation(() => handleNew(name))}
           onOpen={() => void runHomeOperation(() => handleOpen())}
           onOpenRecent={path => void runHomeOperation(() => handleOpen(path))}
-          onFindMissing={path => void runHomeOperation(() => handleOpen(undefined, path))}
+          onFindMissing={(path, replacementPath) => void runHomeOperation(() => handleOpen(replacementPath, path))}
           onRemove={path => void runHomeOperation(() => updateRecentHistory(removeRecentProject(recentHistoryRef.current, path)))}
           storageWarning={recentHistory.warning}
           nativeLibrary={isTauri()}

@@ -11,7 +11,7 @@ interface Props {
   onCreate: (name: string) => void;
   onOpen: () => void;
   onOpenRecent: (path: string) => void;
-  onFindMissing: (path: string) => void;
+  onFindMissing: (path: string, replacementPath?: string) => void;
   onRemove: (path: string) => void;
   storageWarning: boolean;
   nativeLibrary: boolean;
@@ -35,6 +35,12 @@ export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onF
   const [sort, setSort] = useState<RecentSort>("recent");
   const [fileInfo, setFileInfo] = useState<Record<string, FileInfo>>({});
   const [refresh, setRefresh] = useState(0);
+  const [recoveringPath, setRecoveringPath] = useState<string | null>(null);
+  const [replacementPath, setReplacementPath] = useState("");
+  const recoveryTarget = replacementPath.trim();
+  // This is an explicit local Windows project path, not a search, URL or
+  // directory traversal API. Rust still validates the project and its media.
+  const validRecoveryTarget = /^[A-Za-z]:[\\/][^:\r\n]+\.vcut$/i.test(recoveryTarget);
   useEffect(() => {
     if (!nativeLibrary || records.length === 0) { setFileInfo({}); return; }
     let cancelled = false;
@@ -93,7 +99,7 @@ export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onF
             {visible.map(item => {
               const info = fileInfo[item.path];
               const missing = info?.status === "missing";
-              return <li key={item.path} className="project-home-card">
+              return <li key={item.path} className={"project-home-card" + (missing ? " project-home-card-missing" : "")}>
               <button type="button" className="project-home-open-card" disabled={busy || missing} onClick={() => onOpenRecent(item.path)} aria-label={"Открыть " + item.name}>
                 <ProjectThumbnail path={info?.status === "available" ? item.path : undefined} generation={JSON.stringify([refresh, item.openedAt, info?.modifiedMs, info?.sizeBytes])} fallback="VCUT" />
                 <span className="project-home-card-details"><strong>{item.name}</strong>
@@ -104,9 +110,29 @@ export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onF
                   {info?.status === "unavailable" && <small>Сведения о файле недоступны</small>}
                 </span>
               </button>
-              {missing && <button type="button" disabled={busy} onClick={() => onFindMissing(item.path)} aria-label={"Найти файл: " + item.name}>Найти файл</button>}
-              <button type="button" className="project-home-remove" disabled={busy} onClick={() => onRemove(item.path)}
+              {missing && <div className="project-library-entry-actions">
+                <button type="button" disabled={busy} onClick={() => { setRecoveringPath(null); onFindMissing(item.path); }} aria-label={"Найти файл: " + item.name}>Найти файл</button>
+                <button type="button" disabled={busy} aria-expanded={recoveringPath === item.path}
+                  aria-label={"Указать путь: " + item.name}
+                  onClick={() => { setRecoveringPath(item.path); setReplacementPath(""); }}>Указать путь</button>
+              </div>}
+              <button type="button" className="project-home-remove" disabled={busy} onClick={() => { if (recoveringPath === item.path) setRecoveringPath(null); onRemove(item.path); }}
                 aria-label={"Убрать из недавних: " + item.name} title="Убрать только запись из списка; файлы остаются на диске">Убрать из списка</button>
+              {missing && recoveringPath === item.path && <form className="project-library-recover project-home-recover"
+                onSubmit={event => { event.preventDefault(); if (!busy && validRecoveryTarget) onFindMissing(item.path, recoveryTarget); }}>
+                <p>Прежний путь: {item.path}</p>
+                <label>Новый путь недавнего проекта
+                  <input value={replacementPath} onChange={event => setReplacementPath(event.target.value)}
+                    placeholder={"C:\\Проекты\\Монтаж.vcut"} disabled={busy} required
+                    aria-invalid={!!recoveryTarget && !validRecoveryTarget} />
+                </label>
+                <p>Укажите полный путь к локальному файлу .vcut. Запись обновится только после успешного открытия проекта.</p>
+                <div>
+                  <button type="submit" disabled={busy || !validRecoveryTarget}>Восстановить проект</button>
+                  <button type="button" disabled={busy} aria-label="Отмена восстановления проекта"
+                    onClick={() => { setRecoveringPath(null); setReplacementPath(""); }}>Отмена</button>
+                </div>
+              </form>}
             </li>; })}
           </ul>}
       </div>

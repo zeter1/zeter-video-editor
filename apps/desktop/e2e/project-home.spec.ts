@@ -21,6 +21,62 @@ async function chooseMissingProject(ownerPid: number, selectedPath?: string): Pr
   }
 }
 
+test("native home recovers a missing recent project through an explicit local path", async () => {
+  test.setTimeout(60000);
+  const initial = await connectTauri();
+  await expect(initial.page.getByTestId("app-shell")).toBeVisible();
+  const ready = await initial.page.getByRole("heading", { name: "Ваши проекты" }).isVisible()
+    ? initial : await restartTauri(initial.state);
+  const { page, state } = ready;
+  const dir = path.join(path.dirname(state.projectPath), "recent-path-recovery");
+  mkdirSync(dir);
+  const old = path.join(dir, "Старый проект.vcut");
+  const moved = path.join(dir, "Новый путь.vcut");
+  const invalid = path.join(dir, "Повреждённый.vcut");
+  const fixture = readFileSync(state.workflowProjectPath);
+  const doc = JSON.parse(fixture.toString("utf8"));
+  doc.project.name = "Восстановленный проект";
+  const bytes = Buffer.from(JSON.stringify(doc));
+  writeFileSync(old, bytes, { flag: "wx" });
+  writeFileSync(invalid, "not a project", { flag: "wx" });
+  const unrelated = { path: state.workflowProjectPath, name: "Другой проект", openedAt: 1, durationUs: 0 };
+  const records = [{ path: old, name: "Старый проект", openedAt: 2, durationUs: 0 }, unrelated];
+  await invokeTauri(page, "project_library_write_state", { key: "recent", json: JSON.stringify(records) });
+  renameSync(old, moved);
+  await page.reload();
+  const readHistory = async (target: typeof page) => JSON.parse(await invokeTauri<string>(target, "project_library_read_state", { key: "recent" }));
+  const find = page.getByRole("button", { name: "Указать путь: Старый проект" });
+  await expect(find).toBeEnabled();
+  await find.click();
+  const input = page.getByRole("textbox", { name: "Новый путь недавнего проекта" });
+  const submit = page.getByRole("button", { name: "Восстановить проект" });
+  await input.fill("relative.vcut");
+  await expect(submit).toBeDisabled();
+  await input.fill(moved);
+  await page.getByRole("button", { name: "Отмена восстановления проекта" }).click();
+  expect(await readHistory(page)).toEqual(records);
+  await find.click();
+  await input.fill(invalid);
+  await submit.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(submit).toBeEnabled();
+  expect(await readHistory(page)).toEqual(records);
+  await input.fill(moved);
+  await submit.click();
+  await expect(page.getByRole("button", { name: "Главная", exact: true })).toBeEnabled();
+  expect((await invokeTauri<{project: {name: string}}>(page, "project_snapshot")).project.name).toBe("Восстановленный проект");
+  const updated = await readHistory(page);
+  expect(updated).toEqual([{ path: moved, name: "Восстановленный проект", openedAt: expect.any(Number), durationUs: expect.any(Number) }, unrelated]);
+  expect(readFileSync(moved)).toEqual(bytes);
+  expect(readFileSync(state.workflowProjectPath)).toEqual(fixture);
+  await page.getByRole("button", { name: "Главная", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Открыть Восстановленный проект", exact: true })).toBeEnabled();
+  const restarted = await restartTauri(state);
+  await expect(restarted.page.getByRole("button", { name: "Открыть Восстановленный проект", exact: true })).toBeEnabled();
+  expect(await readHistory(restarted.page)).toEqual(updated);
+  expect(readFileSync(moved)).toEqual(bytes);
+});
+
 test("native home retargets a missing external reference through the editable path", async () => {
   test.setTimeout(60000);
   const initial = await connectTauri();
