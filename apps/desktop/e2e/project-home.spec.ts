@@ -4,7 +4,7 @@ import path from "node:path";
 import { connectTauri, invokeTauri, restartTauri } from "./tauri";
 
 test("native home creates and reopens projects in real nested folders without overwriting", async () => {
-  test.setTimeout(90000);
+  test.setTimeout(120000);
   const initial = await connectTauri();
   await expect(initial.page.getByTestId("app-shell")).toBeVisible();
   // This spec may follow other native tests in a shared CI shard.
@@ -65,5 +65,97 @@ test("native home creates and reopens projects in real nested folders without ov
   await next.getByRole("button", { name: "Убрать из недавних: Второй" }).click();
   expect(existsSync(second + ".backup")).toBe(true);
   expect(readFileSync(first)).toEqual(before);
+  expect(readFileSync(media, "utf8")).toBe("immutable fixture");
+
+  // Close the active project, then rename a project-only nested folder.
+  await next.getByRole("button", { name: "Закрыть проект", exact: true }).click();
+  await expect(next.getByRole("region", { name: "Текущий проект" })).toHaveCount(0);
+  await next.getByRole("button", { name: "Переименовать Shorts", exact: true }).click();
+  await next.getByLabel("Новое имя").fill("Вертикальные");
+  await next.getByRole("button", { name: "Сохранить имя", exact: true }).click();
+  await expect(next.getByRole("button", { name: "Открыть папку Вертикальные" })).toBeVisible();
+  const renamed = path.join(root, "Интервью", "Вертикальные");
+  const renamedFirst = path.join(renamed, "Первый.vcut");
+  expect(existsSync(first)).toBe(false);
+  expect(readFileSync(renamedFirst)).toEqual(before);
+  await next.getByRole("button", { name: "Открыть папку Вертикальные" }).click();
+  await next.getByRole("button", { name: "Переименовать Первый.vcut" }).click();
+  await next.getByLabel("Новое имя").fill("Монтаж");
+  await next.getByRole("button", { name: "Сохранить имя" }).click();
+  await expect(next.getByRole("button", { name: "Открыть файл Монтаж.vcut" })).toBeVisible();
+  const renamedFile = path.join(renamed, "Монтаж.vcut");
+  expect(readFileSync(renamedFile)).toEqual(before);
+  expect(existsSync(renamedFirst)).toBe(false);
+
+  // The actual project uses only relative fallbacks; all source files live
+  // outside the project library. Recovery must be rebased with the canonical.
+  const real = JSON.parse(readFileSync(state.workflowProjectPath, "utf8"));
+  real.project.name = "Перенос медиа";
+  const mediaBefore = real.project.media.map((item: {absolute_path: string; project_relative_path: string}) => {
+    const sourcePath = item.absolute_path;
+    item.project_relative_path = path.relative(renamed, sourcePath);
+    item.absolute_path = path.join(renamed, "unavailable", path.basename(sourcePath));
+    return { sourcePath, bytes: readFileSync(sourcePath) };
+  });
+  const relative = path.join(renamed, "Медиа.vcut");
+  writeFileSync(relative, JSON.stringify(real));
+  const recoveryDir = path.join(renamed, "recovery", real.project.id);
+  mkdirSync(recoveryDir, {recursive: true});
+  const recoveryName = "snapshot-" + String(real.revision + 1).padStart(20, "0") + "-123456.vcut";
+  const recoverySource = path.join(recoveryDir, recoveryName);
+  writeFileSync(recoverySource, JSON.stringify({...real, revision: real.revision + 1}));
+  const recoveryBefore = readFileSync(recoverySource);
+  const relativeBefore = readFileSync(relative);
+  await next.getByRole("button", { name: "Обновить папку" }).click();
+  await next.getByRole("button", { name: "Переместить Медиа.vcut" }).click();
+  await next.getByRole("button", { name: "На уровень выше" }).click();
+  await next.getByRole("button", { name: "Переместить сюда" }).click();
+  await expect(next.getByRole("button", { name: "Открыть файл Медиа.vcut" })).toBeVisible();
+  await expect(next.getByText("Проект перемещён.", {exact: false})).toBeVisible();
+  const moved = path.join(root, "Интервью", "Медиа.vcut");
+  expect(existsSync(relative)).toBe(false);
+  expect(readFileSync(path.join(renamed, ".Медиа.vcut.moved-backup"))).toEqual(relativeBefore);
+  expect(readFileSync(recoverySource)).toEqual(recoveryBefore);
+  const movedDoc = JSON.parse(readFileSync(moved, "utf8"));
+  expect(movedDoc.revision).toBe(real.revision);
+  expect(movedDoc.project.id).toBe(real.project.id);
+  expect(movedDoc.project.sequences).toEqual(real.project.sequences);
+  const movedRecovery = JSON.parse(readFileSync(path.join(root, "Интервью", "recovery", real.project.id, recoveryName), "utf8"));
+  expect(movedRecovery.revision).toBe(real.revision + 1);
+  for (const [index, fixture] of mediaBefore.entries()) {
+    expect(path.resolve(path.dirname(moved), movedDoc.project.media[index].project_relative_path)).toBe(path.resolve(fixture.sourcePath));
+    expect(path.resolve(path.dirname(moved), movedRecovery.project.media[index].project_relative_path)).toBe(path.resolve(fixture.sourcePath));
+    expect(readFileSync(fixture.sourcePath)).toEqual(fixture.bytes);
+  }
+  await next.getByRole("button", { name: "Открыть файл Медиа.vcut" }).click();
+  await expect(next.getByRole("button", { name: "Главная", exact: true })).toBeEnabled();
+  const opened = await invokeTauri<{revision: number; project: {id: string}}>(next, "project_snapshot");
+  expect(opened.project.id).toBe(real.project.id);
+  expect(opened.revision).toBe(real.revision);
+  // A real marker shortcut makes the project dirty; cancellation leaves it
+  // open, Save on close writes the new revision and clears the Rust editor.
+  await next.locator(".project-caption").click();
+  await next.keyboard.press("m");
+  await expect(next.locator(".project-caption")).toContainText("r" + (real.revision + 1));
+  await next.getByRole("button", { name: "Главная", exact: true }).click();
+  await next.getByRole("button", { name: "Закрыть проект", exact: true }).click();
+  const decision = next.getByRole("dialog", { name: "Несохранённые изменения" });
+  await expect(decision).toBeVisible();
+  await decision.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(next.getByRole("region", { name: "Текущий проект" })).toBeVisible();
+  await next.getByRole("button", { name: "Закрыть проект", exact: true }).click();
+  await decision.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(next.getByRole("region", { name: "Текущий проект" })).toHaveCount(0);
+  expect(JSON.parse(readFileSync(moved, "utf8")).revision).toBe(real.revision + 1);
+  await next.getByRole("button", { name: "Открыть файл Медиа.vcut" }).click();
+  await expect(next.getByRole("button", { name: "Главная", exact: true })).toBeEnabled();
+  await next.locator(".project-caption").click();
+  await next.keyboard.press("m");
+  await expect(next.locator(".project-caption")).toContainText("r" + (real.revision + 2));
+  await next.getByRole("button", { name: "Главная", exact: true }).click();
+  await next.getByRole("button", { name: "Закрыть проект", exact: true }).click();
+  await decision.getByRole("button", { name: "Не сохранять", exact: true }).click();
+  await expect(next.getByRole("region", { name: "Текущий проект" })).toHaveCount(0);
+  expect(JSON.parse(readFileSync(moved, "utf8")).revision).toBe(real.revision + 1);
   expect(readFileSync(media, "utf8")).toBe("immutable fixture");
 });

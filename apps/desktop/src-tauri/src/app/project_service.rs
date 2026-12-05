@@ -474,7 +474,7 @@ impl ProjectService {
 
 const MEDIA_DURATION_TOLERANCE_US: i64 = 10_000;
 
-fn validate_project_media<F>(
+pub(crate) fn validate_project_media<F>(
     project: &mut Project,
     project_dir: &Path,
     probe: &mut F,

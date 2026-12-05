@@ -38,7 +38,7 @@ pub struct ProjectFileInfo {
     modified_ms: Option<u64>,
 }
 
-fn is_reparse(metadata: &Metadata) -> bool {
+pub(crate) fn is_reparse(metadata: &Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
     }
@@ -335,6 +335,109 @@ pub async fn project_library_inspect(
     })
     .await
     .map_err(|_| "Не удалось получить сведения о проектах.".to_string())
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelocateRequest {
+    root: String,
+    source_folders: Vec<String>,
+    source_name: String,
+    destination_folders: Vec<String>,
+    new_name: String,
+    folder: bool,
+}
+
+fn entry_path(parent: &Path, name: &str, folder: bool) -> Result<PathBuf, String> {
+    let candidate = Path::new(name);
+    let valid = if folder {
+        valid_name(name)
+    } else {
+        candidate.file_name().and_then(|n| n.to_str()) == Some(name)
+            && vcut(candidate)
+            && candidate
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(valid_name)
+    };
+    if !valid {
+        return Err("Недопустимое имя исходного файла или папки.".into());
+    }
+    Ok(parent.join(name))
+}
+
+#[tauri::command]
+pub async fn project_library_relocate(
+    window: tauri::WebviewWindow,
+    request: RelocateRequest,
+) -> Result<crate::project_relocation::Relocation, String> {
+    use crate::{
+        app::project_service::validate_project_media, project_relocation,
+        runtime_manifest::ValidatedRuntime,
+    };
+    use media_engine::{ManagedRuntime, probe_media};
+    main_only(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let source_folder = checked_folder(&request.root, &request.source_folders)?;
+        let destination = checked_folder(&request.root, &request.destination_folders)?;
+        let source = entry_path(&source_folder, &request.source_name, request.folder)?;
+        if !valid_name(&request.new_name) { return Err("Недопустимое новое имя.".into()); }
+        let target = destination.join(if request.folder { request.new_name } else {
+            format!("{}.vcut", request.new_name)
+        });
+        let app_state = app.state::<AppState>();
+        let project = app_state.project.lock().map_err(|_| "Сервис проекта недоступен.".to_string())?;
+        if request.folder {
+            return project_relocation::rename_folder(&source, &target, project.current_path());
+        }
+        let (source_project, _) = project_relocation::read_project(&source)?;
+        if project.snapshot().is_ok_and(|s| s.project.id == source_project.project.id)
+            || project.current_path().and_then(|p| fs::canonicalize(p).ok())
+                .is_some_and(|p| fs::canonicalize(&source).ok().as_ref() == Some(&p)) {
+            return Err("Сначала закройте или переключите открытый проект.".into());
+        }
+        let runtime = app.state::<ValidatedRuntime>();
+        let media_runtime = ManagedRuntime::new(
+            runtime.ffmpeg_path.clone(), runtime.ffprobe_path.clone(),
+            runtime.manifest.ffmpeg.build_identity.clone(),
+        );
+        project_relocation::move_project(&source, &target, |project, parent| {
+            validate_project_media(project, parent, &mut |candidate| {
+                probe_media(&media_runtime, candidate).map_err(AppError::from)
+            }).map_err(|_| "Не удалось подтвердить все исходные медиа и снимки восстановления. Перенос отменён.".to_string())
+        })
+    }).await.map_err(|_| "Операция перемещения прервана.".to_string())?
+}
+
+#[tauri::command]
+pub fn project_library_close(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    expected_project_id: editor_core::ProjectId,
+    expected_revision: editor_core::ProjectRevision,
+) -> Result<(), String> {
+    main_only(&window)?;
+    let mut service = state
+        .project
+        .lock()
+        .map_err(|_| "Сервис проекта недоступен.".to_string())?;
+    let snapshot = service
+        .snapshot()
+        .map_err(|_| "Проект уже закрыт.".to_string())?;
+    if snapshot.project.id != expected_project_id || snapshot.revision != expected_revision {
+        return Err("Проект изменился. Проверьте его перед закрытием.".into());
+    }
+    state
+        .preview
+        .cancel()
+        .map_err(|_| "Не удалось остановить предпросмотр.".to_string())?;
+    state
+        .short_preview
+        .cancel()
+        .map_err(|_| "Не удалось остановить предпросмотр Short.".to_string())?;
+    *service = crate::app::ProjectService::empty();
+    Ok(())
 }
 
 // Store metadata outside project directories; never depend on WebView's

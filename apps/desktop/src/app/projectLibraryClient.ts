@@ -17,6 +17,15 @@ export interface FileInfo {
 }
 export interface LibraryListing { entries: LibraryEntry[]; truncated: boolean }
 export interface CreatedProject { path: string; snapshot: ProjectSnapshotDto }
+export interface RelocateRequest {
+  root: string;
+  sourceFolders: string[];
+  sourceName: string;
+  destinationFolders: string[];
+  newName: string;
+  folder: boolean;
+}
+export interface Relocation { oldPath: string; newPath: string; folder: boolean; backupPath: string | null }
 
 export const LIBRARY_LOCATION_KEY = "zeter.project-library.v1";
 
@@ -36,6 +45,8 @@ export const projectLibrary = {
   createFolder: (location: LibraryLocation, name: string) => invoke<void>("project_library_create_folder", { ...location, name }),
   createProject: (location: LibraryLocation, name: string) => invoke<CreatedProject>("project_library_create_project", { ...location, name }),
   inspect: (paths: string[]) => invoke<FileInfo[]>("project_library_inspect", { paths }),
+  relocate: (request: RelocateRequest) => invoke<Relocation>("project_library_relocate", { request }),
+  close: (expectedProjectId: string, expectedRevision: number) => invoke<void>("project_library_close", { expectedProjectId, expectedRevision }),
   readState: (key: "location" | "recent") => invoke<string | null>("project_library_read_state", { key }),
   writeState: (key: "location" | "recent", json: string) => invoke<void>("project_library_write_state", { key, json }),
 };
@@ -51,5 +62,6 @@ export function fileSize(bytes: number | null): string {
 }
 
 export function libraryError(error: unknown): string {
-  return typeof error === "string" && error.length <= 300 ? error : "Не удалось выполнить операцию с библиотекой.";
+  const message = error instanceof Error ? error.message : error;
+  return typeof message === "string" && message.length <= 300 ? message : "Не удалось выполнить операцию с библиотекой.";
 }

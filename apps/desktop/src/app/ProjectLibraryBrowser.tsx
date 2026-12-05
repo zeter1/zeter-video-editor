@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fileSize, libraryError, loadLibraryLocation, projectLibrary,
-  type LibraryListing, type LibraryLocation } from "./projectLibraryClient";
+  type LibraryEntry, type LibraryListing, type LibraryLocation, type RelocateRequest, type Relocation } from "./projectLibraryClient";
 
 interface Props {
   busy: boolean;
   onOpenProject: (path: string) => void;
   onCreateProject: (location: LibraryLocation, name: string) => void;
+  onRelocate: (request: RelocateRequest) => Promise<Relocation>;
 }
 
-export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject }: Props) {
+export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, onRelocate }: Props) {
   const [location, setLocation] = useState<LibraryLocation | null>(null);
   const [locationReady, setLocationReady] = useState(false);
   const [listing, setListing] = useState<LibraryListing | null>(null);
@@ -23,6 +24,10 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject }: 
   const [folderName, setFolderName] = useState("");
   const [projectName, setProjectName] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [renaming, setRenaming] = useState<LibraryEntry | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [moving, setMoving] = useState<{ entry: LibraryEntry; from: LibraryLocation } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -41,6 +46,7 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject }: 
     catch { setStorageWarning(true); }
     setLocation(next);
     setQuery("");
+    setRenaming(null);
   }
 
   async function selectLocation(next: LibraryLocation): Promise<void> {
@@ -89,7 +95,37 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject }: 
     finally { mutationRef.current = false; setMutation(false); }
   }
 
+  function startRename(entry: LibraryEntry): void {
+    setError(null);
+    setNotice(null);
+    setRenaming(entry);
+    setRenameName(entry.kind === "project" ? entry.name.replace(/\.vcut$/i, "") : entry.name);
+  }
+
+  async function relocate(entry: LibraryEntry, from: LibraryLocation, destination: LibraryLocation, newName: string): Promise<void> {
+    if (busy || mutationRef.current || !newName.trim()) return;
+    mutationRef.current = true;
+    setMutation(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await onRelocate({ root: from.root, sourceFolders: from.folders,
+        sourceName: entry.name, destinationFolders: destination.folders, newName: newName.trim(),
+        folder: entry.kind === "folder" });
+      setRenaming(null);
+      setMoving(null);
+      setNotice(result.backupPath
+        ? "Проект перемещён. Исходная резервная копия сохранена: " + result.backupPath
+        : "Имя изменено. Содержимое проекта сохранено.");
+      setRefresh(value => value + 1);
+    } catch (error) {
+      setError(libraryError(error));
+    } finally { mutationRef.current = false; setMutation(false); }
+  }
+
   const disabled = busy || mutation || !locationReady;
+  const sameDestination = !!moving && !!location &&
+    JSON.stringify(moving.from.folders) === JSON.stringify(location.folders);
   const needle = query.trim().toLocaleLowerCase("ru");
   const entries = (listing?.entries ?? []).filter(entry => !needle || entry.name.toLocaleLowerCase("ru").includes(needle))
     .sort((a, b) => a.kind === b.kind
@@ -100,7 +136,7 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject }: 
   return <section className="project-library" aria-label="Библиотека проектов">
     <div className="project-home-list-heading">
       <h2>Папки проектов</h2>
-      <button type="button" disabled={disabled} onClick={() => void pickRoot()}>
+      <button type="button" disabled={disabled || !!moving} onClick={() => void pickRoot()}>
         {location ? "Сменить корневую папку" : "Выбрать папку проектов"}
       </button>
     </div>
@@ -114,15 +150,23 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject }: 
         {location.folders.length > 0 && <button type="button" disabled={disabled} onClick={() => void selectLocation({ root: location.root, folders: location.folders.slice(0,-1) })}>На уровень выше</button>}
       </nav>
       <p className="project-library-path" title={location.root}>{location.root}</p>
+      {moving && <section className="project-library-move" aria-label="Перемещение проекта">
+        <strong>Переместить {moving.entry.name}</strong>
+        <p>Откройте папку назначения. Исходные медиа останутся на месте; резервная копия проекта будет сохранена.</p>
+        <button type="button" disabled={disabled || loading || !listing || sameDestination}
+          onClick={() => void relocate(moving.entry, moving.from, location, moving.entry.name.replace(/\.vcut$/i, ""))}>Переместить сюда</button>
+        <button type="button" disabled={disabled} onClick={() => { setMoving(null); setError(null); }}>Отменить перемещение</button>
+      </section>}
+      {notice && <p role="status" className="project-library-notice">{notice}</p>}
       {storageWarning && <p role="status">Не удалось сохранить выбранную папку между запусками.</p>}
       <div className="project-library-tools">
         <form onSubmit={event => { event.preventDefault(); void createFolder(); }}>
           <input aria-label="Название новой папки" placeholder="Название папки" maxLength={100} value={folderName} onChange={event => setFolderName(event.target.value)} />
           <button type="submit" disabled={disabled || loading || !listing || !folderName.trim()}>Новая папка</button>
         </form>
-        <form onSubmit={event => { event.preventDefault(); if (!disabled && !loading && listing && projectName.trim()) onCreateProject(location, projectName.trim()); }}>
+        <form onSubmit={event => { event.preventDefault(); if (!disabled && !moving && !loading && listing && projectName.trim()) onCreateProject(location, projectName.trim()); }}>
           <input aria-label="Название проекта в папке" placeholder="Название проекта" maxLength={100} value={projectName} onChange={event => setProjectName(event.target.value)} />
-          <button type="submit" disabled={disabled || loading || !listing || !projectName.trim()}>Создать .vcut в папке</button>
+          <button type="submit" disabled={disabled || !!moving || loading || !listing || !projectName.trim()}>Создать .vcut в папке</button>
         </form>
       </div>
       <div className="project-home-filters project-library-filters">
@@ -135,7 +179,7 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject }: 
         {listing.truncated && <p role="status">Показано не всё содержимое: предел чтения — 1000 записей. Выберите более узкую папку.</p>}
         {entries.length === 0 ? <p className="project-home-empty">В этой папке нет подходящих проектов или папок.</p> : <ul className="project-home-list">
           {entries.map(entry => <li key={entry.path} className="project-home-card">
-            <button type="button" className="project-home-open-card" disabled={disabled} aria-label={entry.kind === "folder" ? "Открыть папку " + entry.name : "Открыть файл " + entry.name}
+            <button type="button" className="project-home-open-card" disabled={disabled || (!!moving && entry.kind === "project")} aria-label={entry.kind === "folder" ? "Открыть папку " + entry.name : "Открыть файл " + entry.name}
               onClick={() => entry.kind === "folder" ? void selectLocation({ root: location.root, folders: [...location.folders, entry.name] }) : onOpenProject(entry.path)}>
               <span className="project-home-thumb" aria-hidden="true">{entry.kind === "folder" ? "ПАПКА" : "VCUT"}</span>
               <span className="project-home-card-details"><strong>{entry.name}</strong>
@@ -143,6 +187,18 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject }: 
                   {entry.modifiedMs !== null ? " · " + new Date(entry.modifiedMs).toLocaleString("ru-RU") : ""}</small>
               </span>
             </button>
+            {!moving && <div className="project-library-entry-actions">
+              {renaming?.path === entry.path ? <form aria-label={"Переименование " + entry.name}
+                onSubmit={event => { event.preventDefault(); void relocate(entry, location, location, renameName); }}>
+                <input aria-label="Новое имя" value={renameName} onChange={event => setRenameName(event.target.value)} maxLength={100} autoFocus />
+                <button type="submit" disabled={disabled || !renameName.trim()}>Сохранить имя</button>
+                <button type="button" disabled={disabled} onClick={() => setRenaming(null)}>Отмена</button>
+              </form> : <>
+                <button type="button" disabled={disabled} aria-label={"Переименовать " + entry.name} onClick={() => startRename(entry)}>Переименовать</button>
+                {entry.kind === "project" && <button type="button" disabled={disabled} aria-label={"Переместить " + entry.name}
+                  onClick={() => { setRenaming(null); setNotice(null); setError(null); setMoving({entry, from: location}); }}>Переместить</button>}
+              </>}
+            </div>}
           </li>)}
         </ul>}
       </>}

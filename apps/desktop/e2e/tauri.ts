@@ -1,7 +1,7 @@
 import { chromium, type Browser, type Page } from "@playwright/test";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -82,23 +82,31 @@ export async function connectTauri(): Promise<{
 
 
 
-async function waitForCdp(port: number): Promise<void> {
+async function cdpEndpoint(port: number): Promise<string | null> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
+    if (!response.ok) return null;
+    const body = await response.json() as { webSocketDebuggerUrl?: string };
+    return body.webSocketDebuggerUrl ?? null;
+  } catch { return null; }
+}
+
+async function waitForCdp(port: number, child: ChildProcess, previous: string | null, diagnostics: () => string): Promise<void> {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/version`);
-      if (response.ok) return;
-    } catch {
-      // Restarted WebView2 is still starting.
-    }
+    if (child.exitCode !== null || child.signalCode !== null)
+      throw new Error(`Restarted Tauri exited (code ${child.exitCode}, signal ${child.signalCode}): ${diagnostics()}`);
+    const endpoint = await cdpEndpoint(port);
+    if (endpoint && endpoint !== previous) return;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  throw new Error("timed out waiting for restarted Tauri WebView2");
+  throw new Error(`Timed out waiting for restarted Tauri WebView2; pid=${child.pid}, port=${port}; ${diagnostics()}`);
 }
 
 export async function restartTauri(
   state: E2EState,
 ): Promise<{ browser: Browser; page: Page; state: E2EState }> {
+  const previous = await cdpEndpoint(state.port);
   try {
     execFileSync("taskkill.exe", ["/PID", String(state.pid), "/T", "/F"], {
       stdio: "ignore",
@@ -107,7 +115,14 @@ export async function restartTauri(
     // The crash simulation is idempotent if the process already exited.
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  // Ensure the old CDP endpoint really stopped before reusing its profile and
+  // port. A stale endpoint must never satisfy the restarted-process assertion.
+  const shutdownDeadline = Date.now() + 10_000;
+  while (await cdpEndpoint(state.port)) {
+    if (Date.now() >= shutdownDeadline) throw new Error("Old Tauri CDP endpoint did not shut down");
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  sharedConnection = null;
   const child = spawn(state.app, [], {
     cwd: path.dirname(state.app),
     env: {
@@ -115,14 +130,26 @@ export async function restartTauri(
       ZETER_MANAGED_RUNTIME_DIR: state.runtimeDir,
       ZETER_E2E_MEDIA_STALL_CONTROL: state.stallControlPath,
     },
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
     windowsHide: false,
     detached: false,
   });
+  const log = path.join(path.dirname(state.runtimeDir), "restart-diagnostics.log");
+  let diagnosticTail = "";
+  const record = (line: string) => {
+    diagnosticTail = (diagnosticTail + line + "\n").slice(-16000);
+    appendFileSync(log, line + "\n", "utf8");
+  };
+  record(`Restart from pid=${state.pid}; child=${child.pid}; port=${state.port}; previous=${previous}`);
+  child.stdout?.on("data", bytes => record("stdout: " + bytes.toString()));
+  child.stderr?.on("data", bytes => record("stderr: " + bytes.toString()));
+  child.on("error", error => record("spawn: " + error.message));
+  child.on("exit", (code, signal) => record(`exit: ${code}, ${signal}`));
   const nextState = { ...state, pid: child.pid ?? 0 };
   if (!nextState.pid) throw new Error("restarted Tauri process has no pid");
   writeFileSync(STATE_PATH, JSON.stringify(nextState, null, 2));
-  await waitForCdp(state.port);
+  await waitForCdp(state.port, child, previous, () => diagnosticTail);
+  record("Fresh CDP endpoint confirmed");
   return connectTauri();
 }
 

@@ -51,6 +51,32 @@ export function removeRecentProject(records: readonly RecentProject[], path: str
   return records.filter(item => item.path !== path);
 }
 
+// Paths in the Windows library are case-insensitive. Match complete path
+// components so renaming "Interview" never rewrites "Interview-old".
+export function relocatedPath(path: string, oldPath: string, newPath: string, folder: boolean): string {
+  const normalize = (value: string) => value.replace(/\//g, "\\").replace(/\\+$/, "");
+  const source = normalize(oldPath);
+  const original = normalize(path);
+  const key = original.toLowerCase(), sourceKey = source.toLowerCase();
+  if (key === sourceKey) return newPath;
+  if (folder && key.startsWith(sourceKey + "\\")) return normalize(newPath) + original.slice(source.length);
+  return path;
+}
+
+export function relocateRecentProjects(records: readonly RecentProject[], oldPath: string, newPath: string, folder: boolean): RecentProject[] {
+  const seen = new Set<string>();
+  const result: RecentProject[] = [];
+  for (const record of records) {
+    const path = relocatedPath(record.path, oldPath, newPath, folder);
+    const key = path.replace(/\//g, "\\").toLowerCase();
+    if (!seen.has(key)) {
+      result.push(path === record.path ? record : { ...record, path });
+      seen.add(key);
+    }
+  }
+  return result;
+}
+
 export function selectRecentProjects(records: readonly RecentProject[], query: string, sort: RecentSort): RecentProject[] {
   const needle = query.trim().toLocaleLowerCase("ru");
   return records.filter(item => !needle ||

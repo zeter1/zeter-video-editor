@@ -117,6 +117,21 @@ fn unique_temp_path(path: &Path) -> PathBuf {
     parent.join(format!(".{name}.tmp-{}-{counter}", std::process::id()))
 }
 
+/// Rename a file or directory on Windows without replacing an existing target.
+/// No cross-volume copy is requested; the caller handles staging and recovery.
+#[cfg(windows)]
+pub fn rename_no_replace(from: &Path, to: &Path) -> Result<(), std::io::Error> {
+    publish_path(from, to, false)
+}
+
+#[cfg(not(windows))]
+pub fn rename_no_replace(_from: &Path, _to: &Path) -> Result<(), std::io::Error> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Windows-only relocation",
+    ))
+}
+
 #[cfg(windows)]
 fn publish_path(from: &Path, to: &Path, overwrite: bool) -> Result<(), std::io::Error> {
     use std::os::windows::ffi::OsStrExt;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ProjectLibraryBrowser } from "./ProjectLibraryBrowser";
-import { fileSize, projectLibrary, type FileInfo, type LibraryLocation } from "./projectLibraryClient";
+import { fileSize, projectLibrary, type FileInfo, type LibraryLocation, type RelocateRequest, type Relocation } from "./projectLibraryClient";
 import packageInfo from "../../package.json";
 import { selectRecentProjects, type RecentProject, type RecentSort } from "./recentProjects";
 
@@ -16,6 +16,8 @@ interface Props {
   onCreateInLibrary: (location: LibraryLocation, name: string) => void;
   activeProject: { name: string; unsaved: boolean } | null;
   onResume: () => void;
+  onCloseActive: () => void;
+  onRelocate: (request: RelocateRequest) => Promise<Relocation>;
   onSaveActive: () => void;
 }
 
@@ -25,7 +27,7 @@ function duration(us: number): string {
     .map(value => String(value).padStart(2, "0")).join(":");
 }
 
-export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onRemove, storageWarning, nativeLibrary, onCreateInLibrary, activeProject, onResume, onSaveActive }: Props) {
+export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onRemove, storageWarning, nativeLibrary, onCreateInLibrary, activeProject, onResume, onSaveActive, onCloseActive, onRelocate }: Props) {
   const [name, setName] = useState("Новый проект");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<RecentSort>("recent");
@@ -57,6 +59,7 @@ export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onR
             <p>{activeProject.unsaved ? "Есть несохранённые изменения. Проект остаётся открытым." : "Проект сохранён и остаётся открытым."}</p></div>
           <button type="button" disabled={busy} onClick={onResume}>Продолжить текущий проект</button>
           <button type="button" disabled={busy || !activeProject.unsaved} onClick={onSaveActive}>Сохранить текущий проект</button>
+          <button type="button" disabled={busy} onClick={onCloseActive}>Закрыть проект</button>
         </section>}
         <div className="project-home-actions">
           <form onSubmit={event => { event.preventDefault(); if (!busy && name.trim()) onCreate(name.trim()); }}>
@@ -71,7 +74,7 @@ export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onR
             <button type="button" disabled={busy} onClick={onOpen}>Открыть проект</button>
           </section>
         </div>
-        {nativeLibrary && <ProjectLibraryBrowser busy={busy} onOpenProject={onOpenRecent} onCreateProject={onCreateInLibrary} />}
+        {nativeLibrary && <ProjectLibraryBrowser busy={busy} onOpenProject={onOpenRecent} onCreateProject={onCreateInLibrary} onRelocate={onRelocate} />}
         <div className="project-home-list-heading">
           <h2>Недавние проекты</h2>
           <div className="project-home-filters">

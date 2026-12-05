@@ -13,8 +13,9 @@ import { createShortSequenceFromClip, portraitCropForMedia } from "../ai/shortRe
 import { shortPreviewSourceTimeUs } from "../ai/shortCropPreview";
 import { createEmptySequence, resolveSequence } from "./sequenceWorkspace";
 import { ProjectHome } from "./ProjectHome";
-import { libraryError, projectLibrary, type LibraryLocation } from "./projectLibraryClient";
-import { RECENT_PROJECTS_KEY, readRecentProjects, recentFromSnapshot, rememberRecentProject, removeRecentProject, type RecentProject } from "./recentProjects";
+import { UnsavedProjectDialog, type UnsavedChoice } from "./UnsavedProjectDialog";
+import { libraryError, projectLibrary, type LibraryLocation, type RelocateRequest, type Relocation } from "./projectLibraryClient";
+import { RECENT_PROJECTS_KEY, readRecentProjects, recentFromSnapshot, rememberRecentProject, removeRecentProject, relocateRecentProjects, type RecentProject } from "./recentProjects";
 import "./projectHome.css";
 import { InspectorPanel } from "../components/InspectorPanel";
 import { ErrorDialog } from "../errors/ErrorDialog";
@@ -136,6 +137,17 @@ export function AppShell({
   const [homeBusy, setHomeBusy] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
   const homeOperationRef = useRef(false);
+  const [dirtyDecision, setDirtyDecision] = useState<string | null>(null);
+  const decisionRef = useRef<((choice: UnsavedChoice) => void) | null>(null);
+
+  useEffect(() => () => { decisionRef.current?.("cancel"); decisionRef.current = null; }, []);
+
+  function resolveDirtyChoice(choice: UnsavedChoice): void {
+    const resolve = decisionRef.current;
+    decisionRef.current = null;
+    setDirtyDecision(null);
+    resolve?.(choice);
+  }
   const [recentHistory, setRecentHistory] = useState(() => {
     if (!showProjectHome || isTauri()) return { records: [] as RecentProject[], warning: false };
     try {
@@ -497,10 +509,58 @@ export function AppShell({
     return () => { cancelled = true; };
   }, [client, projectStore]);
 
-  async function handleCreateInLibrary(location: LibraryLocation, name: string): Promise<void> {
+  async function allowProjectSwitch(): Promise<boolean> {
     const current = projectStore.getState();
-    if (current.snapshot && (savedRevision === null || savedRevision !== current.revision || current.syncStatus !== "synced") &&
-        !window.confirm("Создать другой проект? Несохранённые изменения текущего проекта будут потеряны.")) return;
+    if (!current.snapshot) return true;
+    if (current.pendingRevision !== null) {
+      setHomeError("Дождитесь завершения изменения проекта.");
+      return false;
+    }
+    if (savedRevision !== null && savedRevision === current.revision && current.syncStatus === "synced") return true;
+    if (decisionRef.current) return false;
+    const choice = await new Promise<UnsavedChoice>(resolve => {
+      decisionRef.current = resolve;
+      setDirtyDecision(current.snapshot!.project.name);
+    });
+    if (choice === "cancel") return false;
+    if (choice === "save") return handleSave();
+    return true;
+  }
+
+  async function handleCloseActive(): Promise<void> {
+    if (!await allowProjectSwitch()) return;
+    const snapshot = projectStore.getState().snapshot;
+    if (!snapshot) return;
+    try {
+      await projectLibrary.close(snapshot.project.id, snapshot.revision);
+      projectStore.clear();
+      transientStore.reset();
+      clipClipboardRef.current = null;
+      setProjectPath(null);
+      setSavedRevision(null);
+      setHomeVisible(false);
+      setPendingOpenPath(null);
+      setOpenError(null);
+      setAiOpen(false);
+      setShortSource(null);
+      setShortLoop(null);
+    } catch (error) { setHomeError(libraryError(error)); }
+  }
+
+  async function handleRelocate(request: RelocateRequest): Promise<Relocation> {
+    if (!homeReady || !historyReady || homeOperationRef.current) throw new Error("Библиотека занята.");
+    homeOperationRef.current = true;
+    setHomeBusy(true);
+    setHomeError(null);
+    try {
+      const result = await projectLibrary.relocate(request);
+      await updateRecentHistory(relocateRecentProjects(recentHistoryRef.current, result.oldPath, result.newPath, result.folder));
+      return result;
+    } finally { homeOperationRef.current = false; setHomeBusy(false); }
+  }
+
+  async function handleCreateInLibrary(location: LibraryLocation, name: string): Promise<void> {
+    if (!await allowProjectSwitch()) return;
     try {
       const { path, snapshot } = await projectLibrary.createProject(location, name);
       projectStore.applySnapshot(snapshot);
@@ -517,12 +577,12 @@ export function AppShell({
   }
 
   async function handleNew(requestedName?: string): Promise<void> {
-    const current = projectStore.getState();
-    if (current.snapshot && (!showProjectHome || savedRevision === null ||
-        savedRevision !== current.revision || current.syncStatus !== "synced") &&
-        !window.confirm("Создать новый проект? Несохранённые изменения будут потеряны.")) return;
     const name = requestedName ?? window.prompt("Название проекта", "Новый проект");
     if (!name?.trim()) return;
+    if (showProjectHome) {
+      if (!await allowProjectSwitch()) return;
+    } else if (projectStore.getState().snapshot &&
+        !window.confirm("Создать новый проект? Несохранённые изменения будут потеряны.")) return;
     try {
       projectStore.applySnapshot(await client.projectNew(name.trim()));
       setSavedRevision(null);
@@ -543,10 +603,7 @@ export function AppShell({
       const path = recentPath ?? await openDialog({ title: "Открыть проект", multiple: false,
         filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
       if (!path || Array.isArray(path)) return;
-      const current = projectStore.getState();
-      if (showProjectHome && current.snapshot && (savedRevision === null ||
-          savedRevision !== current.revision || current.syncStatus !== "synced") &&
-          !window.confirm("Открыть другой проект? Несохранённые изменения текущего проекта будут потеряны.")) return;
+      if (showProjectHome && !await allowProjectSwitch()) return;
       try {
         const snapshot = await client.projectOpen(path);
         projectStore.applySnapshot(snapshot);
@@ -770,26 +827,30 @@ export function AppShell({
     } catch { projectStore.setError("Не удалось выбрать файлы."); }
   }
 
-  async function handleSave(): Promise<void> {
-    if (actions) { actions.saveProject(); return; }
+  async function handleSave(): Promise<boolean> {
+    if (actions) { actions.saveProject(); return false; }
     try {
       const path = projectPath ?? await saveDialog({ title: "Сохранить проект",
         defaultPath: "Проект.vcut", filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
-      if (!path) return;
+      if (!path) return false;
       const snapshot = await client.projectSave(path);
       // A newer reconciled edit may have arrived while the save was in flight.
       // Never replace that mirror with an older saved revision.
       const state = projectStore.getState();
       const current = state.snapshot;
-      if (current?.project.id !== snapshot.project.id) return;
+      if (current?.project.id !== snapshot.project.id) return false;
       if (current.revision <= snapshot.revision &&
           (state.pendingRevision === null || state.pendingRevision <= snapshot.revision)) projectStore.applySnapshot(snapshot);
       await recordRecent(path, snapshot);
       setSavedRevision(snapshot.revision);
       setProjectPath(path);
+      const after = projectStore.getState();
+      return after.snapshot?.project.id === snapshot.project.id && after.revision === snapshot.revision &&
+        after.pendingRevision === null && after.syncStatus === "synced";
     } catch (error) {
       const message = appError(error)?.message ?? "Не удалось сохранить проект.";
       if (isProjectHome) setHomeError(message); else projectStore.setError(message);
+      return false;
     }
   }
 
@@ -899,7 +960,7 @@ export function AppShell({
       const key = event.key.toLowerCase();
       const control = event.ctrlKey && !event.metaKey;
       const state = projectStore.getState();
-      if (isProjectHome || (showProjectHome && !state.snapshot)) return;
+      if (isProjectHome || dirtyDecision !== null || homeBusy || (showProjectHome && !state.snapshot)) return;
       const canMutate = state.revision !== null && state.syncStatus === "synced";
 
       if (control && !event.shiftKey && key === "s") {
@@ -1047,7 +1108,7 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [actions, client, projectPath, projectStore, transientStore, showProjectHome, isProjectHome]);
+  }, [actions, client, projectPath, projectStore, transientStore, showProjectHome, isProjectHome, dirtyDecision, homeBusy]);
 
   if (isProjectHome) {
     return (
@@ -1062,7 +1123,10 @@ export function AppShell({
           onCreateInLibrary={(location, name) => void runHomeOperation(() => handleCreateInLibrary(location, name))}
           activeProject={project ? { name: project.name, unsaved: hasUnsavedProject } : null}
           onResume={() => setHomeVisible(false)}
-          onSaveActive={() => void runHomeOperation(handleSave)} />
+          onSaveActive={() => void runHomeOperation(async () => { await handleSave(); })}
+          onCloseActive={() => void runHomeOperation(handleCloseActive)}
+          onRelocate={handleRelocate} />
+        {dirtyDecision !== null && <UnsavedProjectDialog name={dirtyDecision} onChoice={resolveDirtyChoice} />}
         {openError ? <ErrorDialog error={openError}
           onAction={action => void runHomeOperation(() => handleOpenRecoveryAction(action))}
           onDismiss={() => { setOpenError(null); setPendingOpenPath(null); }} />
@@ -1084,9 +1148,9 @@ export function AppShell({
           !!shortSource || !!openError || !!transient.drag || projectState.syncStatus !== "synced"}
         revision={projectState.revision}
         actionsEnabled={actions !== undefined}
-        onNew={() => void handleNew()}
-        onOpen={() => void handleOpen()}
-        onSave={() => void handleSave()}
+        onNew={() => void (showProjectHome ? runHomeOperation(handleNew) : handleNew())}
+        onOpen={() => void (showProjectHome ? runHomeOperation(handleOpen) : handleOpen())}
+        onSave={() => void (showProjectHome ? runHomeOperation(async () => { await handleSave(); }) : handleSave())}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onExportSupportBundle={() => void handleExportSupportBundle()}
@@ -1294,6 +1358,7 @@ export function AppShell({
         />
       </div>
 
+      {dirtyDecision !== null && <UnsavedProjectDialog name={dirtyDecision} onChoice={resolveDirtyChoice} />}
       <JobStatus job={exportJob} client={client} onDismiss={() => setExportJob(null)}
         onOpenQueue={() => void handleExportQueue()} />
 

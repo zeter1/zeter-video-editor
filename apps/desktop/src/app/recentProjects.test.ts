@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readRecentProjects, rememberRecentProject, removeRecentProject, selectRecentProjects, type RecentProject } from "./recentProjects";
+import { readRecentProjects, rememberRecentProject, removeRecentProject, relocateRecentProjects, selectRecentProjects, type RecentProject } from "./recentProjects";
 
 const item = (name: string, openedAt: number): RecentProject => ({
   path: "C:\\Projects\\" + name + ".vcut", name, openedAt, durationUs: 1500000,
@@ -17,6 +17,16 @@ describe("recent project history", () => {
     const updated = {...a, name: "Renamed", openedAt: 3};
     expect(rememberRecentProject([b,a], updated)).toEqual([updated,b]);
     expect(removeRecentProject([updated,b], a.path)).toEqual([b]);
+  });
+  it("rewrites only the relocated path or folder descendants without refreshing access timestamps", () => {
+    const a = {...item("A", 1), path: "C:\\Projects\\Old\\A.vcut"};
+    const b = {...item("B", 2), path: "C:\\Projects\\Old-other\\B.vcut"};
+    expect(relocateRecentProjects([a,b], "c:/projects/old", "C:\\Projects\\New", true)).toEqual([
+      {...a, path: "C:\\Projects\\New\\A.vcut"}, b,
+    ]);
+    expect(relocateRecentProjects([a,b], a.path, "C:\\Projects\\A.vcut", false)).toEqual([
+      {...a, path: "C:\\Projects\\A.vcut"}, b,
+    ]);
   });
   it("filters by title or path and sorts by title or last successful access", () => {
     const a = item("Альфа", 1), b = item("Бета", 2);
