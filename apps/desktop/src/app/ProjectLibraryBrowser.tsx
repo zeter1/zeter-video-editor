@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ProjectThumbnail } from "./ProjectThumbnail";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fileSize, libraryError, loadLibraryLocation, projectLibrary,
   type LibraryEntry, type LibraryListing, type LibraryLocation, type RelocateRequest, type Relocation } from "./projectLibraryClient";
@@ -267,7 +268,7 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
           {entries.map(entry => <li key={entry.path} className="project-home-card">
             <button type="button" className="project-home-open-card" disabled={disabled || (!!moving && entry.kind !== "folder") || (entry.kind === "reference" && (entry.status !== "available" || !entry.targetPath))} aria-label={entry.kind === "folder" ? "Открыть папку " + entry.name : entry.kind === "reference" ? "Открыть ссылку " + entry.name : "Открыть файл " + entry.name}
               onClick={() => entry.kind === "folder" ? void selectLocation({ root: location.root, folders: [...location.folders, entry.name] }) : onOpenProject(entry.targetPath ?? entry.path)}>
-              <span className="project-home-thumb" aria-hidden="true">{entry.kind === "folder" ? "ПАПКА" : entry.kind === "reference" ? "ССЫЛКА" : "VCUT"}</span>
+              <ProjectThumbnail path={entry.kind === "project" ? entry.path : entry.kind === "reference" && entry.status === "available" ? entry.targetPath : undefined} generation={JSON.stringify([refresh, entry.modifiedMs, entry.sizeBytes])} fallback={entry.kind === "folder" ? "ПАПКА" : entry.kind === "reference" ? "ССЫЛКА" : "VCUT"} />
               <span className="project-home-card-details"><strong>{entry.name}</strong>
                 {entry.kind === "reference" && <small title={entry.targetPath}>{entry.status === "missing" ? "Файл не найден: " : entry.status !== "available" ? "Файл недоступен: " : "Внешний проект: "}{entry.targetPath}</small>}
                 <small>{entry.kind === "folder" ? "Папка" : fileSize(entry.sizeBytes)}

@@ -25,6 +25,8 @@
 .project-home-card { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; }
 .project-home button.project-home-open-card { display: flex; align-items: center; gap: 14px; flex: 1; text-align: left; min-width: 0; background: transparent; padding: 6px; cursor: pointer; border-color: transparent; }
 .project-home-thumb { display: grid; place-items: center; width: 106px; height: 60px; flex: none; border-radius: 6px; color: var(--muted); font-size: 12px; letter-spacing: .12em; background: var(--surface-raised); }
+.project-home-thumb { overflow: hidden; }
+.project-home-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .project-home-card-details { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .project-home-card-details > span { color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .project-home-card-details small { color: var(--muted); font-size: 12px; }

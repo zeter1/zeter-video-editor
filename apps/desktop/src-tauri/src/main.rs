@@ -10,6 +10,7 @@ mod preview_composite;
 mod preview_stream;
 mod project_library;
 mod project_relocation;
+mod project_thumbnail;
 mod runtime_manifest;
 mod short_face_ipc;
 mod transcription_ipc;
@@ -103,6 +104,7 @@ fn main() {
             project_library::project_library_retarget_reference,
             project_library::project_library_create_project,
             project_library::project_library_inspect,
+            project_thumbnail::project_library_thumbnail,
             project_library::project_library_relocate,
             project_library::project_library_close,
             project_library::project_library_read_state,

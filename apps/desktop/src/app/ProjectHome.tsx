@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ProjectThumbnail } from "./ProjectThumbnail";
 import { ProjectLibraryBrowser } from "./ProjectLibraryBrowser";
 import { fileSize, projectLibrary, type FileInfo, type LibraryLocation, type RelocateRequest, type Relocation } from "./projectLibraryClient";
 import packageInfo from "../../package.json";
@@ -94,7 +95,7 @@ export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onF
               const missing = info?.status === "missing";
               return <li key={item.path} className="project-home-card">
               <button type="button" className="project-home-open-card" disabled={busy || missing} onClick={() => onOpenRecent(item.path)} aria-label={"Открыть " + item.name}>
-                <span className="project-home-thumb" aria-hidden="true">VCUT</span>
+                <ProjectThumbnail path={info?.status === "available" ? item.path : undefined} generation={JSON.stringify([refresh, item.openedAt, info?.modifiedMs, info?.sizeBytes])} fallback="VCUT" />
                 <span className="project-home-card-details"><strong>{item.name}</strong>
                   <span title={item.path}>{item.path}</span>
                   <small>Последний доступ: {new Date(item.openedAt).toLocaleString("ru-RU")} · Длительность: {duration(item.durationUs)}</small>

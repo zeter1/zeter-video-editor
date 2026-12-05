@@ -88,7 +88,7 @@ fn valid_name(name: &str) -> bool {
     !name.eq_ignore_ascii_case("recovery") && !name.eq_ignore_ascii_case("cache")
 }
 
-fn safe_absolute(path: &Path) -> bool {
+pub(crate) fn safe_absolute(path: &Path) -> bool {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return false;
     }

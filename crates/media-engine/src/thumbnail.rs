@@ -52,6 +52,64 @@ pub fn generate_thumbnail(
     })
 }
 
+/// Decode one bounded source frame through the managed FFmpeg runtime. No
+/// temporary output file, no shell, and no network/nested playlist input.
+pub fn render_project_thumbnail(
+    runtime: &ManagedRuntime,
+    media: &MediaRef,
+    at: TimeUs,
+) -> Option<Vec<u8>> {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    const MAX: u64 = 256 * 1024;
+    let mut command = Command::new(&runtime.ffmpeg_path);
+    command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1",
+        "-protocol_whitelist", "file",
+        "-format_whitelist", "mov,matroska,webm,avi,mpegts,mpeg,flv,asf,ogg,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,gif,tiff_pipe",
+        "-ss", &format!("{:.6}", at.get() as f64 / 1_000_000.0), "-i"])
+        .arg(&media.absolute_path)
+        .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1",
+            "-filter_threads", "1", "-vf", "scale=640:360:force_original_aspect_ratio=decrease",
+            "-threads", "1", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1"])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(MAX + 1).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let bytes = reader.join().ok()??;
+    (success
+        && bytes.len() <= MAX as usize
+        && bytes.starts_with(&[255, 216, 255])
+        && bytes.ends_with(&[255, 217]))
+    .then_some(bytes)
+}
+
 pub fn lookup_thumbnail(path: &Path) -> Result<Option<PathBuf>, MediaError> {
     let mut file = match File::open(path) {
         Ok(file) => file,
