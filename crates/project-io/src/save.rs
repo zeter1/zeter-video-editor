@@ -70,6 +70,11 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), ProjectIoErro
     write_bytes(path, bytes, SaveFault::None, true)
 }
 
+/// Publish new metadata without overwriting any existing file.
+pub fn write_new_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), ProjectIoError> {
+    write_bytes(path, bytes, SaveFault::None, false)
+}
+
 fn write_bytes(
     path: &Path,
     bytes: &[u8],

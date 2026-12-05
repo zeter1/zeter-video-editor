@@ -367,6 +367,11 @@ fn inspect_tree(
         {
             let (old_base, new_base) = recovery_base.unwrap_or((source, target));
             check_folder_project(&path, old_base, new_base, moving)?;
+        } else if meta.is_file()
+            && recovery_base.is_none()
+            && super::project_library::reference_can_follow_folder(&path, moving)
+        {
+            // Moving this reference record does not change its external target.
         } else {
             return Err(error(
                 "Папка содержит медиа или другие файлы. Они не будут перемещены автоматически.",

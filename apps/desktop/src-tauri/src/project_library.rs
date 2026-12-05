@@ -19,6 +19,10 @@ pub struct LibraryEntry {
     name: String,
     path: String,
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'static str>,
     size_bytes: Option<u64>,
     modified_ms: Option<u64>,
 }
@@ -176,9 +180,15 @@ fn list_folder(root: &str, folders: &[String]) -> Result<LibraryListing, String>
                 name,
                 path: path.to_string_lossy().into_owned(),
                 kind: if is_folder { "folder" } else { "project" },
+                target_path: None,
+                status: None,
                 size_bytes: is_project.then(|| metadata.len()),
                 modified_ms: modified_ms(&metadata),
             });
+        } else if metadata.is_file() {
+            if let Some(entry) = reference_entry(&path, &name) {
+                entries.push(entry);
+            }
         }
     }
     entries.sort_by(|a, b| {
@@ -239,6 +249,150 @@ fn inspect_file(path: &str) -> ProjectFileInfo {
         _ => {}
     }
     info
+}
+
+const REFERENCE_SUFFIX: &str = ".zeter-link";
+const MAX_REFERENCE_BYTES: u64 = 32_768;
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectReference {
+    version: u8,
+    target_path: String,
+}
+
+fn reference_name(name: &str) -> bool {
+    entry_path(Path::new(""), name, false).is_ok()
+}
+
+fn read_reference(path: &Path) -> Option<ProjectReference> {
+    use std::io::Read;
+    let name = path.file_name()?.to_str()?.strip_suffix(REFERENCE_SUFFIX)?;
+    if !reference_name(name) {
+        return None;
+    }
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || is_reparse(&metadata) || metadata.len() > MAX_REFERENCE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_REFERENCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_REFERENCE_BYTES {
+        return None;
+    }
+    let record: ProjectReference = serde_json::from_slice(&bytes).ok()?;
+    let target = Path::new(&record.target_path);
+    if record.version != 1
+        || record.target_path.len() > 4096
+        || !safe_absolute(target)
+        || !vcut(target)
+        || target.file_name()?.to_str()? != name
+    {
+        return None;
+    }
+    Some(record)
+}
+
+fn reference_entry(path: &Path, name: &str) -> Option<LibraryEntry> {
+    let record = read_reference(path)?;
+    let info = inspect_file(&record.target_path);
+    Some(LibraryEntry {
+        name: name.strip_suffix(REFERENCE_SUFFIX)?.into(),
+        path: path.to_string_lossy().into_owned(),
+        kind: "reference",
+        target_path: Some(record.target_path),
+        status: Some(info.status),
+        size_bytes: info.size_bytes,
+        modified_ms: info.modified_ms,
+    })
+}
+
+fn add_reference(root: &str, folders: &[String], target_path: &str) -> Result<(), String> {
+    let folder = checked_folder(root, folders)?;
+    if inspect_file(target_path).status != "available" {
+        return Err("Исходный проект недоступен.".into());
+    }
+    let target = Path::new(target_path);
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| reference_name(n))
+        .ok_or_else(|| "Недопустимое имя проекта.".to_string())?;
+    let canonical_root = fs::canonicalize(root).map_err(|_| "Папка недоступна.".to_string())?;
+    let canonical_target =
+        fs::canonicalize(target).map_err(|_| "Проект недоступен.".to_string())?;
+    if canonical_target.starts_with(&canonical_root) {
+        return Err("Проект уже находится в библиотеке.".into());
+    }
+    crate::project_relocation::read_project(target)?;
+    if fs::symlink_metadata(folder.join(name)).is_ok() {
+        return Err("В папке уже есть проект с таким именем.".into());
+    }
+    let record = ProjectReference {
+        version: 1,
+        target_path: target_path.into(),
+    };
+    let bytes =
+        serde_json::to_vec(&record).map_err(|_| "Не удалось подготовить ссылку.".to_string())?;
+    project_io::write_new_atomic_bytes(&folder.join(format!("{name}{REFERENCE_SUFFIX}")), &bytes)
+        .map_err(|_| "Не удалось добавить ссылку: возможно, имя уже занято.".to_string())
+}
+
+fn remove_reference(root: &str, folders: &[String], name: &str) -> Result<(), String> {
+    let folder = checked_folder(root, folders)?;
+    if !reference_name(name) {
+        return Err("Недопустимое имя ссылки.".into());
+    }
+    let path = folder.join(format!("{name}{REFERENCE_SUFFIX}"));
+    if read_reference(&path).is_none() {
+        return Err("Ссылка недоступна или имеет неверный формат.".into());
+    }
+    // Never remove the referenced project.
+    fs::remove_file(path).map_err(|_| "Не удалось убрать ссылку.".into())
+}
+
+pub(crate) fn reference_can_follow_folder(path: &Path, moving: &Path) -> bool {
+    let Some(record) = read_reference(path) else {
+        return false;
+    };
+    let target = Path::new(&record.target_path);
+    // Only permit rename if the referenced path is outside the moved subtree.
+    let prefix = |p: &Path| {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect::<Vec<_>>()
+    };
+    !prefix(target).starts_with(&prefix(moving))
+}
+
+#[tauri::command]
+pub async fn project_library_add_reference(
+    window: tauri::WebviewWindow,
+    root: String,
+    folders: Vec<String>,
+    target_path: String,
+) -> Result<(), String> {
+    main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || add_reference(&root, &folders, &target_path))
+        .await
+        .map_err(|_| "Не удалось добавить ссылку.".to_string())?
+}
+
+#[tauri::command]
+pub async fn project_library_remove_reference(
+    window: tauri::WebviewWindow,
+    root: String,
+    folders: Vec<String>,
+    name: String,
+) -> Result<(), String> {
+    main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || remove_reference(&root, &folders, &name))
+        .await
+        .map_err(|_| "Не удалось убрать ссылку.".to_string())?
 }
 
 #[derive(Debug, Serialize)]
@@ -594,6 +748,51 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before);
         let opened = service.open(&path).unwrap();
         assert_eq!(opened, created);
+    }
+
+    #[test]
+    fn external_reference_is_persistent_and_removal_preserves_project() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let base = root.path().to_str().unwrap();
+        let target = outside.path().join("Interview.vcut");
+        let target_path = target.to_str().unwrap();
+        let mut service = crate::app::project_service::ProjectService::empty();
+        service.create_new_at("Interview", &target).unwrap();
+        let before = fs::read(&target).unwrap();
+        create_folder(base, &[], "Folder").unwrap();
+        let folders = ["Folder".into()];
+        add_reference(base, &folders, target_path).unwrap();
+        let sidecar = root.path().join("Folder/Interview.vcut.zeter-link");
+        let record = fs::read(&sidecar).unwrap();
+        assert!(add_reference(base, &folders, target_path).is_err());
+        assert_eq!(fs::read(&sidecar).unwrap(), record);
+        let listing = list_folder(base, &folders).unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].kind, "reference");
+        assert_eq!(listing.entries[0].target_path.as_deref(), Some(target_path));
+        assert_eq!(listing.entries[0].status, Some("available"));
+        assert!(reference_can_follow_folder(
+            &sidecar,
+            &root.path().join("Folder")
+        ));
+        assert!(!reference_can_follow_folder(&sidecar, outside.path()));
+        let moved = outside.path().join("held.vcut");
+        fs::rename(&target, &moved).unwrap();
+        assert_eq!(
+            list_folder(base, &folders).unwrap().entries[0].status,
+            Some("missing")
+        );
+        fs::rename(&moved, &target).unwrap();
+        assert!(remove_reference(base, &folders, "../Interview.vcut").is_err());
+        remove_reference(base, &folders, "Interview.vcut").unwrap();
+        assert!(list_folder(base, &folders).unwrap().entries.is_empty());
+        assert_eq!(fs::read(&target).unwrap(), before);
+        assert_eq!(service.open(&target).unwrap().project.name, "Interview");
+        let invalid = root.path().join("Folder/Bad.vcut.zeter-link");
+        fs::write(&invalid, b"not a reference").unwrap();
+        assert!(remove_reference(base, &folders, "Bad.vcut").is_err());
+        assert_eq!(fs::read(&invalid).unwrap(), b"not a reference");
     }
 
     #[test]

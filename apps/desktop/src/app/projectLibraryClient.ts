@@ -5,7 +5,9 @@ export interface LibraryLocation { root: string; folders: string[] }
 export interface LibraryEntry {
   name: string;
   path: string;
-  kind: "folder" | "project";
+  kind: "folder" | "project" | "reference";
+  targetPath?: string;
+  status?: FileInfo["status"];
   sizeBytes: number | null;
   modifiedMs: number | null;
 }
@@ -43,6 +45,8 @@ export function loadLibraryLocation(raw: string | null): LibraryLocation | null 
 export const projectLibrary = {
   list: (location: LibraryLocation) => invoke<LibraryListing>("project_library_list", { ...location }),
   createFolder: (location: LibraryLocation, name: string) => invoke<void>("project_library_create_folder", { ...location, name }),
+  addReference: (location: LibraryLocation, targetPath: string) => invoke<void>("project_library_add_reference", { ...location, targetPath }),
+  removeReference: (location: LibraryLocation, name: string) => invoke<void>("project_library_remove_reference", { ...location, name }),
   createProject: (location: LibraryLocation, name: string) => invoke<CreatedProject>("project_library_create_project", { ...location, name }),
   inspect: (paths: string[]) => invoke<FileInfo[]>("project_library_inspect", { paths }),
   relocate: (request: RelocateRequest) => invoke<Relocation>("project_library_relocate", { request }),

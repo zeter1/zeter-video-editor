@@ -95,6 +95,37 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
     finally { mutationRef.current = false; setMutation(false); }
   }
 
+  async function addReference(): Promise<void> {
+    if (!location || !listing || busy || mutationRef.current || moving) return;
+    mutationRef.current = true;
+    setMutation(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const target = await openDialog({ title: "Добавить существующий проект (ссылка)", multiple: false,
+        filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
+      if (typeof target !== "string") return;
+      await projectLibrary.addReference(location, target);
+      setNotice("Ссылка добавлена. Исходный проект остался на месте.");
+      setRefresh(value => value + 1);
+    } catch (error) { setError(libraryError(error)); }
+    finally { mutationRef.current = false; setMutation(false); }
+  }
+
+  async function removeReference(entry: LibraryEntry): Promise<void> {
+    if (!location || busy || mutationRef.current || entry.kind !== "reference") return;
+    mutationRef.current = true;
+    setMutation(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await projectLibrary.removeReference(location, entry.name);
+      setNotice("Ссылка убрана. Исходный проект не удалён.");
+      setRefresh(value => value + 1);
+    } catch (error) { setError(libraryError(error)); }
+    finally { mutationRef.current = false; setMutation(false); }
+  }
+
   function startRename(entry: LibraryEntry): void {
     setError(null);
     setNotice(null);
@@ -127,8 +158,8 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
   const sameDestination = !!moving && !!location &&
     JSON.stringify(moving.from.folders) === JSON.stringify(location.folders);
   const needle = query.trim().toLocaleLowerCase("ru");
-  const entries = (listing?.entries ?? []).filter(entry => !needle || entry.name.toLocaleLowerCase("ru").includes(needle))
-    .sort((a, b) => a.kind === b.kind
+  const entries = (listing?.entries ?? []).filter(entry => !needle || (entry.name + " " + (entry.targetPath ?? "")).toLocaleLowerCase("ru").includes(needle))
+    .sort((a, b) => (a.kind === "folder") === (b.kind === "folder")
       ? sort === "modified" ? (b.modifiedMs ?? 0) - (a.modifiedMs ?? 0) || a.name.localeCompare(b.name, "ru")
         : a.name.localeCompare(b.name, "ru")
       : a.kind === "folder" ? -1 : 1);
@@ -169,6 +200,8 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
           <button type="submit" disabled={disabled || !!moving || loading || !listing || !projectName.trim()}>Создать .vcut в папке</button>
         </form>
       </div>
+      <button type="button" disabled={disabled || !!moving || loading || !listing}
+        onClick={() => void addReference()} title="Добавить ссылку без копирования проекта или медиа">Добавить существующий проект</button>
       <div className="project-home-filters project-library-filters">
         <input aria-label="Поиск в папке" placeholder="Поиск в текущей папке" value={query} onChange={event => setQuery(event.target.value)} />
         <select aria-label="Сортировка в папке" value={sort} onChange={event => setSort(event.target.value as "name" | "modified")}><option value="name">По названию</option><option value="modified">По изменению</option></select>
@@ -179,16 +212,19 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
         {listing.truncated && <p role="status">Показано не всё содержимое: предел чтения — 1000 записей. Выберите более узкую папку.</p>}
         {entries.length === 0 ? <p className="project-home-empty">В этой папке нет подходящих проектов или папок.</p> : <ul className="project-home-list">
           {entries.map(entry => <li key={entry.path} className="project-home-card">
-            <button type="button" className="project-home-open-card" disabled={disabled || (!!moving && entry.kind === "project")} aria-label={entry.kind === "folder" ? "Открыть папку " + entry.name : "Открыть файл " + entry.name}
-              onClick={() => entry.kind === "folder" ? void selectLocation({ root: location.root, folders: [...location.folders, entry.name] }) : onOpenProject(entry.path)}>
-              <span className="project-home-thumb" aria-hidden="true">{entry.kind === "folder" ? "ПАПКА" : "VCUT"}</span>
+            <button type="button" className="project-home-open-card" disabled={disabled || (!!moving && entry.kind !== "folder") || (entry.kind === "reference" && (entry.status !== "available" || !entry.targetPath))} aria-label={entry.kind === "folder" ? "Открыть папку " + entry.name : entry.kind === "reference" ? "Открыть ссылку " + entry.name : "Открыть файл " + entry.name}
+              onClick={() => entry.kind === "folder" ? void selectLocation({ root: location.root, folders: [...location.folders, entry.name] }) : onOpenProject(entry.targetPath ?? entry.path)}>
+              <span className="project-home-thumb" aria-hidden="true">{entry.kind === "folder" ? "ПАПКА" : entry.kind === "reference" ? "ССЫЛКА" : "VCUT"}</span>
               <span className="project-home-card-details"><strong>{entry.name}</strong>
+                {entry.kind === "reference" && <small title={entry.targetPath}>{entry.status === "missing" ? "Файл не найден: " : entry.status !== "available" ? "Файл недоступен: " : "Внешний проект: "}{entry.targetPath}</small>}
                 <small>{entry.kind === "folder" ? "Папка" : fileSize(entry.sizeBytes)}
                   {entry.modifiedMs !== null ? " · " + new Date(entry.modifiedMs).toLocaleString("ru-RU") : ""}</small>
               </span>
             </button>
             {!moving && <div className="project-library-entry-actions">
-              {renaming?.path === entry.path ? <form aria-label={"Переименование " + entry.name}
+              {entry.kind === "reference" ? <button type="button" disabled={disabled} aria-label={"Убрать ссылку " + entry.name}
+                title="Убрать только ссылку; исходный проект останется на диске" onClick={() => void removeReference(entry)}>Убрать ссылку</button>
+                : renaming?.path === entry.path ? <form aria-label={"Переименование " + entry.name}
                 onSubmit={event => { event.preventDefault(); void relocate(entry, location, location, renameName); }}>
                 <input aria-label="Новое имя" value={renameName} onChange={event => setRenameName(event.target.value)} maxLength={100} autoFocus />
                 <button type="submit" disabled={disabled || !renameName.trim()}>Сохранить имя</button>

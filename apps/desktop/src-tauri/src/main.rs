@@ -98,6 +98,8 @@ fn main() {
             ipc::project_snapshot,
             project_library::project_library_list,
             project_library::project_library_create_folder,
+            project_library::project_library_add_reference,
+            project_library::project_library_remove_reference,
             project_library::project_library_create_project,
             project_library::project_library_inspect,
             project_library::project_library_relocate,

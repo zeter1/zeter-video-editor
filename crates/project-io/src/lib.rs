@@ -13,7 +13,10 @@ pub use recovery::{
     RecoveryCandidate, RecoveryRecord, RecoverySnapshot, find_recovery_candidates,
     retained_recovery, should_write_recovery, write_recovery,
 };
-pub use save::{SaveReceipt, rename_no_replace, save_atomic, save_new_atomic, write_atomic_bytes};
+pub use save::{
+    SaveReceipt, rename_no_replace, save_atomic, save_new_atomic, write_atomic_bytes,
+    write_new_atomic_bytes,
+};
 pub use schema::CURRENT_SCHEMA_VERSION;
 
 use thiserror::Error;
