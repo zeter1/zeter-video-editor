@@ -8,17 +8,26 @@ import { connectTauri, invokeTauri, restartTauri } from "./tauri";
 
 const runPicker = promisify(execFile);
 const pickerScript = fileURLToPath(new URL("./native-file-picker.ps1", import.meta.url));
-async function chooseMissingProject(ownerPid: number, selectedPath?: string): Promise<void> {
+async function chooseNativeDialog(ownerPid: number, title: string, selectedPath?: string): Promise<void> {
   const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", pickerScript,
-    "-OwnerPid", String(ownerPid), "-Title", "Найти перемещённый проект"];
+    "-OwnerPid", String(ownerPid), "-Title", title];
   if (selectedPath === undefined) args.push("-Cancel");
   else args.push("-SelectedPath", selectedPath);
   try {
-    await runPicker("powershell.exe", args, { timeout: 20_000, windowsHide: true });
+    const pending = runPicker("powershell.exe", args, { timeout: 20_000, windowsHide: true });
+    // Windows PowerShell -File can wait indefinitely on a redirected, open stdin.
+    // The driver accepts arguments only: signal EOF before awaiting its exit.
+    pending.child.stdin?.end();
+    const result = await pending;
+    console.log("Native dialog:", result.stdout.trim());
   } catch (error) {
     const detail = error as Error & { stdout?: string; stderr?: string; killed?: boolean; signal?: string };
     throw new Error(`${detail.message}; killed=${detail.killed}; signal=${detail.signal}; stdout=${detail.stdout}; stderr=${detail.stderr}`);
   }
+}
+
+function chooseMissingProject(ownerPid: number, selectedPath?: string): Promise<void> {
+  return chooseNativeDialog(ownerPid, "Найти перемещённый проект", selectedPath);
 }
 
 test("native home recovers a missing recent project through an explicit local path", async () => {
@@ -148,11 +157,18 @@ test("native home creates and reopens projects in real nested folders without ov
   const media = path.join(root, "original.mp4");
   writeFileSync(media, "immutable fixture");
   await expect(page.getByRole("heading", { name: "Ваши проекты" })).toBeVisible();
-  // Seed the chosen root in the isolated E2E profile; the native folder picker
-  // is outside CDP. All directory and project operations below are real.
-  await invokeTauri(page, "project_library_write_state", {key: "location", json: JSON.stringify({root, folders: []})});
   await invokeTauri(page, "project_library_write_state", {key: "recent", json: "[]"});
   await page.reload();
+  const pickRoot = page.getByRole("button", { name: /^(Выбрать папку проектов|Сменить корневую папку)$/ });
+  const readLocation = () => invokeTauri<string | null>(page, "project_library_read_state", { key: "location" });
+  await expect(pickRoot).toBeEnabled();
+  const priorLocation = await readLocation();
+  await Promise.all([chooseNativeDialog(state.pid, "Выбрать корневую папку проектов"), pickRoot.click()]);
+  await expect(pickRoot).toBeEnabled();
+  expect(await readLocation()).toBe(priorLocation);
+  await Promise.all([chooseNativeDialog(state.pid, "Выбрать корневую папку проектов", root), pickRoot.click()]);
+  await expect.poll(async () => JSON.parse((await readLocation()) ?? "null")).toEqual({ root, folders: [] });
+  await expect(page.getByLabel("Название новой папки")).toBeVisible();
   await page.getByLabel("Название новой папки").fill("Интервью");
   await page.getByRole("button", { name: "Новая папка", exact: true }).click();
   await page.getByRole("button", { name: "Открыть папку Интервью" }).click();
@@ -181,17 +197,31 @@ test("native home creates and reopens projects in real nested folders without ov
   const second = path.join(root, "Интервью", "Второй.vcut");
   expect(existsSync(second)).toBe(true);
   await page.getByRole("button", { name: "Главная", exact: true }).click();
-  // Register an actual external project through native IPC (the OS picker is outside CDP).
+  // Register an actual external project using the same native dialog as a user.
   const external = path.join(path.dirname(state.projectPath), "External.vcut");
   const externalDoc = JSON.parse(before.toString("utf8"));
   externalDoc.project.name = "Внешний";
   const externalBytes = Buffer.from(JSON.stringify(externalDoc));
   writeFileSync(external, externalBytes, { flag: "wx" });
   const externalReference = { root, folders: ["Интервью"], targetPath: external };
-  await invokeTauri(page, "project_library_add_reference", externalReference);
-  await expect(invokeTauri(page, "project_library_add_reference", externalReference)).rejects.toBeDefined();
   const linkFile = path.join(root, "Интервью", "External.vcut.zeter-link");
+  const add = page.getByRole("button", { name: "Добавить существующий проект" });
+  const addTitle = "Добавить существующий проект (ссылка)";
+  await expect(add).toBeEnabled();
+  await Promise.all([chooseNativeDialog(state.pid, addTitle), add.click()]);
+  await expect(add).toBeEnabled();
+  expect(existsSync(linkFile)).toBe(false);
+  const corruptExternal = path.join(path.dirname(state.projectPath), "External-invalid.vcut");
+  writeFileSync(corruptExternal, "not a project", {flag: "wx"});
+  await Promise.all([chooseNativeDialog(state.pid, addTitle, corruptExternal), add.click()]);
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(existsSync(path.join(root, "Интервью", "External-invalid.vcut.zeter-link"))).toBe(false);
+  await expect(add).toBeEnabled();
+  await Promise.all([chooseNativeDialog(state.pid, addTitle, external), add.click()]);
+  await expect(page.getByRole("button", { name: "Открыть ссылку External.vcut" })).toBeEnabled();
+  await expect(invokeTauri(page, "project_library_add_reference", externalReference)).rejects.toBeDefined();
   expect(existsSync(linkFile)).toBe(true);
+  expect(readFileSync(external)).toEqual(externalBytes);
   const restarted = await restartTauri(state);
   const next = restarted.page;
   await expect(next.getByRole("heading", { name: "Ваши проекты" })).toBeVisible();

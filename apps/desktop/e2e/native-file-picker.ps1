@@ -16,6 +16,48 @@ public static class ZeterPickerWindow {
   [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder s, int max);
   [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr p);
+  [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+  [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+  public static void ClickOk(IntPtr dialog, int owner) {
+    IntPtr button = GetDlgItem(dialog, 1);
+    uint pid; GetWindowThreadProcessId(button, out pid);
+    if (button == IntPtr.Zero || pid != (uint)owner || ClassName(button) != "Button" || !IsWindowVisible(button) || !IsWindowEnabled(button))
+      throw new InvalidOperationException("Expected an enabled owned native OK button");
+    if (!PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero))
+      throw new InvalidOperationException("Native OK button BM_CLICK failed");
+  }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder s, int max);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wparam, string lparam, uint flags, uint timeout, out IntPtr result);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wparam, StringBuilder lparam, uint flags, uint timeout, out IntPtr result);
+  private static string ClassName(IntPtr hwnd) {
+    var name = new StringBuilder(256); GetClassName(hwnd, name, name.Capacity); return name.ToString();
+  }
+  public static void SetPath(IntPtr dialog, int owner, string path) {
+    var edits = new System.Collections.Generic.List<IntPtr>();
+    var controls = new StringBuilder();
+    EnumChildWindows(dialog, delegate(IntPtr hwnd, IntPtr p) {
+      uint pid; GetWindowThreadProcessId(hwnd, out pid);
+      if (pid != (uint)owner || !IsWindowVisible(hwnd)) return true;
+      string cls = ClassName(hwnd);
+      controls.AppendFormat("{0}:{1} ", GetDlgCtrlID(hwnd), cls);
+      if (cls != "Edit") return true;
+      for (IntPtr parent = hwnd; parent != IntPtr.Zero && parent != dialog; parent = GetParent(parent)) {
+        int id = GetDlgCtrlID(parent);
+        if (id == 1148 || id == 1152) { edits.Add(hwnd); break; }
+      }
+      return true;
+    }, IntPtr.Zero);
+    if (edits.Count != 1) throw new InvalidOperationException("Expected one owned filename/folder Edit under control 1148 or 1152, found " + edits.Count + "; visible controls: " + controls);
+    IntPtr result;
+    if (SendMessageTimeout(edits[0], 0x000C, IntPtr.Zero, path, 2, 2000, out result) == IntPtr.Zero || result == IntPtr.Zero)
+      throw new InvalidOperationException("Native filename WM_SETTEXT failed");
+    var actual = new StringBuilder(path.Length + 2);
+    if (SendMessageTimeout(edits[0], 0x000D, (IntPtr)actual.Capacity, actual, 2, 2000, out result) == IntPtr.Zero || actual.ToString() != path)
+      throw new InvalidOperationException("Native filename readback mismatch");
+  }
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
   public static IntPtr Find(int owner, string title) {
     IntPtr result = IntPtr.Zero;
@@ -46,33 +88,18 @@ if ($Cancel) {
   exit 0
 }
 if (!$SelectedPath) { throw 'A selected fixture path is required' }
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$dialog = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-Write-Output 'Resolved native dialog UIA element'
-function Find-Control([string]$Id) {
-  $idCondition = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
-  $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $idCondition)
-}
-$input = Find-Control '1148'
-if (!$input) { throw 'Native file name control 1148 not found' }
-$pattern = $null
-if (!$input.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-  $editCondition = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Edit)
-  $edit = $input.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition)
-  if (!$edit -or !$edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-    throw 'Native file name control does not expose a writable ValuePattern'
+# Explorer dialogs do not consistently expose UIA ValuePattern. Address the
+# unique owned native Edit in the filename/folder host and read the text back.
+[ZeterPickerWindow]::SetPath($hwnd, $OwnerPid, $SelectedPath)
+Write-Output 'Native file/folder path set and verified'
+[ZeterPickerWindow]::ClickOk($hwnd, $OwnerPid)
+Write-Output 'Native picker OK button clicked'
+$closedDeadline = [DateTime]::UtcNow.AddSeconds(4)
+while ([DateTime]::UtcNow -lt $closedDeadline) {
+  if ([ZeterPickerWindow]::Find($OwnerPid, $Title) -eq [IntPtr]::Zero) {
+    Write-Output 'Owned native dialog closed'
+    exit 0
   }
+  Start-Sleep -Milliseconds 100
 }
-$pattern.SetValue($SelectedPath)
-Write-Output 'Native file name set'
-$button = Find-Control '1'
-if (!$button) { throw 'Native dialog Open action not found' }
-$invoke = $null
-if (!$button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
-  throw 'Native dialog Open action does not expose InvokePattern'
-}
-$invoke.Invoke()
-Write-Output 'Native picker Open invoked'
+throw 'Owned native dialog did not close after clicking OK'
