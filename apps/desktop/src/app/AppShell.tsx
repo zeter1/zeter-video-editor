@@ -971,7 +971,12 @@ export function AppShell({
 
       if (control && !event.shiftKey && key === "s") {
         event.preventDefault(); // Never show the browser's Save Page dialog.
-        if (canMutate || actions) void handleSave();
+        if (canMutate || actions) {
+          // Keyboard Save must participate in the same project-operation lock
+          // as toolbar Save/Open/New. Otherwise a switch can race the save.
+          if (showProjectHome) void runHomeOperation(async () => { await handleSave(); });
+          else void handleSave();
+        }
         return;
       }
 

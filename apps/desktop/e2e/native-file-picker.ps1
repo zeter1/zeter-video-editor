@@ -1,10 +1,11 @@
-param(
+﻿param(
   [Parameter(Mandatory=$true)][int]$OwnerPid,
   [Parameter(Mandatory=$true)][string]$Title,
   [string]$SelectedPath,
-  [switch]$Cancel
+  [switch]$Cancel, [switch]$ExpectMissingFolderRejection
 )
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
 # Resolve the exact owned modal HWND first, without a desktop-wide UIA search.
 Add-Type -TypeDefinition @'
 using System;
@@ -59,6 +60,31 @@ public static class ZeterPickerWindow {
       throw new InvalidOperationException("Native filename readback mismatch");
   }
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
+  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+  public static IntPtr FindOwnedPopup(int owner, IntPtr parent) {
+    var found = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows(delegate(IntPtr hwnd,IntPtr p) {
+      uint pid;GetWindowThreadProcessId(hwnd,out pid);
+      if(pid==(uint)owner&&IsWindowVisible(hwnd)&&ClassName(hwnd)=="#32770"&&GetWindow(hwnd,4)==parent)found.Add(hwnd);
+      return true;
+    },IntPtr.Zero);
+    if(found.Count>1)throw new InvalidOperationException("Multiple owned popup windows");
+    return found.Count==1?found[0]:IntPtr.Zero;
+  }
+  public static void DismissOwnedPopup(IntPtr hwnd, int owner, IntPtr parent) {
+    if(FindOwnedPopup(owner,parent)!=hwnd)throw new InvalidOperationException("Popup ownership changed");
+    var found=new System.Collections.Generic.List<IntPtr>();
+    EnumChildWindows(hwnd,delegate(IntPtr ch,IntPtr p){
+      uint pid;GetWindowThreadProcessId(ch,out pid);
+      if(pid!=(uint)owner||!IsWindowVisible(ch)||!IsWindowEnabled(ch)||ClassName(ch)!="Button")return true;
+      var buf=new StringBuilder(128);IntPtr n;
+      if(SendMessageTimeout(ch,0x000D,(IntPtr)buf.Capacity,buf,2,1000,out n)!=IntPtr.Zero&&(buf.ToString()=="OK"||buf.ToString()=="\u041E\u041A"))found.Add(ch);
+      return true;
+    },IntPtr.Zero);
+    if(found.Count!=1)throw new InvalidOperationException("Expected one owned OK control");
+    if(!PostMessage(found[0],0x00F5,IntPtr.Zero,IntPtr.Zero))throw new InvalidOperationException("Popup OK failed");
+  }
+
   public static IntPtr Find(int owner, string title) {
     IntPtr result = IntPtr.Zero;
     EnumWindows(delegate(IntPtr hwnd, IntPtr p) {
@@ -94,6 +120,43 @@ if (!$SelectedPath) { throw 'A selected fixture path is required' }
 Write-Output 'Native file/folder path set and verified'
 [ZeterPickerWindow]::ClickOk($hwnd, $OwnerPid)
 Write-Output 'Native picker OK button clicked'
+if ($ExpectMissingFolderRejection) {
+  $token=[IO.Path]::GetFileName($SelectedPath)
+  $deadline=[DateTime]::UtcNow.AddSeconds(6)
+  $rejection=[IntPtr]::Zero
+  while([DateTime]::UtcNow -lt $deadline) {
+    $rejection=[ZeterPickerWindow]::FindOwnedPopup($OwnerPid,$hwnd)
+    if($rejection -ne [IntPtr]::Zero){break}
+    Start-Sleep -Milliseconds 100
+  }
+  if($rejection -eq [IntPtr]::Zero){throw 'No matching owned rejection dialog for missing folder'}
+  # The OS message is a DirectUI child, not a Win32 Static control. Query
+  # only the exact owned modal handle; never enumerate the desktop via UIA.
+  Add-Type -AssemblyName UIAutomationClient
+  Add-Type -AssemblyName UIAutomationTypes
+  $element=[System.Windows.Automation.AutomationElement]::FromHandle($rejection)
+  if($element.Current.ProcessId -ne $OwnerPid){throw 'UIA popup ownership mismatch'}
+  $desc=$element.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+  $names=@(for($i=0;$i -lt $desc.Count;$i++){if($desc[$i].Current.ProcessId -eq $OwnerPid){$desc[$i].Current.Name}})
+  $msg=$names -join "\n"
+  Write-Output "Owned popup accessible names: $msg"
+  if(!$msg.Contains($token) -or $msg -notmatch 'не существует|не найден|не удается найти|не удаётся найти|does not exist|not found|cannot find|could not find'){throw 'Popup text does not establish missing-path rejection'}
+  [ZeterPickerWindow]::DismissOwnedPopup($rejection,$OwnerPid,$hwnd)
+  $deadline=[DateTime]::UtcNow.AddSeconds(4)
+  while([DateTime]::UtcNow -lt $deadline){
+    if([ZeterPickerWindow]::FindOwnedPopup($OwnerPid,$hwnd) -eq [IntPtr]::Zero){break}
+    Start-Sleep -Milliseconds 100
+  }
+  if([ZeterPickerWindow]::Find($OwnerPid,$Title) -ne $hwnd){throw 'Original folder dialog not retained'}
+  if(![ZeterPickerWindow]::PostMessage($hwnd,0x0111,[IntPtr]2,[IntPtr]::Zero)){throw 'Cancel failed'}
+  $deadline=[DateTime]::UtcNow.AddSeconds(4)
+  while([DateTime]::UtcNow -lt $deadline){
+    if([ZeterPickerWindow]::Find($OwnerPid,$Title) -eq [IntPtr]::Zero){Write-Output 'Missing folder rejected and original dialog cancelled';exit 0}
+    Start-Sleep -Milliseconds 100
+  }
+  throw 'Original picker remained open'
+}
+
 $closedDeadline = [DateTime]::UtcNow.AddSeconds(4)
 while ([DateTime]::UtcNow -lt $closedDeadline) {
   if ([ZeterPickerWindow]::Find($OwnerPid, $Title) -eq [IntPtr]::Zero) {

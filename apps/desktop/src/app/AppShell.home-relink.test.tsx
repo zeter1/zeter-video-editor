@@ -136,4 +136,30 @@ describe("Home missing project recovery", () => {
     ]);
     expect(store.getState().snapshot).toEqual(snapshot);
   });
+
+  it("serializes keyboard Save with project switching", async () => {
+    const { button, open } = await setup();
+    picker.mockResolvedValueOnce(newPath);
+    open.mockResolvedValueOnce(snapshot);
+    fireEvent.click(button);
+    const home = await screen.findByRole("button", { name: "Главная", exact: true });
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+    picker.mockClear();
+    picker.mockResolvedValue(null);
+    let finish!: (value: typeof snapshot) => void;
+    const save = vi.spyOn(ipcClient, "projectSave").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    expect(save).toHaveBeenCalledWith(newPath);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+      expect(picker).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      finish(snapshot);
+    }
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+    await waitFor(() => expect(picker).toHaveBeenCalledOnce());
+  });
+
 });

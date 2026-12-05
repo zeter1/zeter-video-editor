@@ -8,11 +8,12 @@ import { connectTauri, invokeTauri, restartTauri } from "./tauri";
 
 const runPicker = promisify(execFile);
 const pickerScript = fileURLToPath(new URL("./native-file-picker.ps1", import.meta.url));
-async function chooseNativeDialog(ownerPid: number, title: string, selectedPath?: string): Promise<void> {
+async function chooseNativeDialog(ownerPid: number, title: string, selectedPath?: string, expectMissingFolderRejection = false): Promise<void> {
   const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", pickerScript,
     "-OwnerPid", String(ownerPid), "-Title", title];
   if (selectedPath === undefined) args.push("-Cancel");
   else args.push("-SelectedPath", selectedPath);
+  if (expectMissingFolderRejection) args.push("-ExpectMissingFolderRejection");
   try {
     const pending = runPicker("powershell.exe", args, { timeout: 20_000, windowsHide: true });
     // Windows PowerShell -File can wait indefinitely on a redirected, open stdin.
@@ -166,6 +167,12 @@ test("native home creates and reopens projects in real nested folders without ov
   await Promise.all([chooseNativeDialog(state.pid, "Выбрать корневую папку проектов"), pickRoot.click()]);
   await expect(pickRoot).toBeEnabled();
   expect(await readLocation()).toBe(priorLocation);
+  const missing = path.join(root, "missing-native-root");
+  expect(existsSync(missing)).toBe(false);
+  await Promise.all([chooseNativeDialog(state.pid, "Выбрать корневую папку проектов", missing, true), pickRoot.click()]);
+  await expect(pickRoot).toBeEnabled();
+  expect(await readLocation()).toBe(priorLocation);
+  expect(existsSync(missing)).toBe(false);
   await Promise.all([chooseNativeDialog(state.pid, "Выбрать корневую папку проектов", root), pickRoot.click()]);
   await expect.poll(async () => JSON.parse((await readLocation()) ?? "null")).toEqual({ root, folders: [] });
   await expect(page.getByLabel("Название новой папки")).toBeVisible();
