@@ -142,7 +142,7 @@ describe("Home missing project recovery", () => {
     picker.mockResolvedValueOnce(newPath);
     open.mockResolvedValueOnce(snapshot);
     fireEvent.click(button);
-    const home = await screen.findByRole("button", { name: "Главная", exact: true });
+    const home = await screen.findByRole("button", { name: /^Главная$/ });
     await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
     picker.mockClear();
     picker.mockResolvedValue(null);
