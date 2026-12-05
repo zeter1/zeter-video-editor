@@ -46,6 +46,7 @@ export const projectLibrary = {
   list: (location: LibraryLocation) => invoke<LibraryListing>("project_library_list", { ...location }),
   createFolder: (location: LibraryLocation, name: string) => invoke<void>("project_library_create_folder", { ...location, name }),
   addReference: (location: LibraryLocation, targetPath: string) => invoke<void>("project_library_add_reference", { ...location, targetPath }),
+  retargetReference: (location: LibraryLocation, name: string, expectedTarget: string, targetPath: string) => invoke<void>("project_library_retarget_reference", { ...location, name, expectedTarget, targetPath }),
   removeReference: (location: LibraryLocation, name: string) => invoke<void>("project_library_remove_reference", { ...location, name }),
   createProject: (location: LibraryLocation, name: string) => invoke<CreatedProject>("project_library_create_project", { ...location, name }),
   inspect: (paths: string[]) => invoke<FileInfo[]>("project_library_inspect", { paths }),

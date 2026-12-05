@@ -50,6 +50,11 @@
 .project-library-move p { margin: 8px 0; }
 .project-library-move button { margin-right: 8px; }
 .project-library-notice { overflow-wrap: anywhere; }
+.project-library-recover { border: 1px solid var(--accent); background: var(--surface); padding: 14px; border-radius: 10px; margin: 14px 0; display: grid; gap: 8px; }
+.project-library-recover p { margin: 0; overflow-wrap: anywhere; }
+.project-library-recover label { display: grid; gap: 6px; }
+.project-library-recover input { width: 100%; box-sizing: border-box; }
+.project-library-recover > div { display: flex; flex-wrap: wrap; gap: 8px; }
 .project-home-active { flex-wrap: wrap; }
 .project-home-active > div { min-width: 220px; }
 .unsaved-project-dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 24px; width: min(460px, 90vw); }

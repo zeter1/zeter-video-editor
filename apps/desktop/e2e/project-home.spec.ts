@@ -21,6 +21,65 @@ async function chooseMissingProject(ownerPid: number, selectedPath?: string): Pr
   }
 }
 
+test("native home retargets a missing external reference through the editable path", async () => {
+  test.setTimeout(60000);
+  const initial = await connectTauri();
+  await expect(initial.page.getByTestId("app-shell")).toBeVisible();
+  const ready = await initial.page.getByRole("heading", { name: "Ваши проекты" }).isVisible()
+    ? initial : await restartTauri(initial.state);
+  const { page, state } = ready;
+  const root = path.join(path.dirname(state.projectPath), "retarget-library");
+  mkdirSync(root);
+  const original = path.join(path.dirname(state.projectPath), "retarget-original.vcut");
+  const moved = path.join(path.dirname(state.projectPath), "retarget-renamed.vcut");
+  const invalid = path.join(path.dirname(state.projectPath), "retarget-invalid.vcut");
+  const fixture = readFileSync(state.workflowProjectPath);
+  const doc = JSON.parse(fixture.toString("utf8"));
+  doc.project.name = "Восстановленный внешний проект";
+  const bytes = Buffer.from(JSON.stringify(doc));
+  writeFileSync(original, bytes, { flag: "wx" });
+  writeFileSync(invalid, "not a project", { flag: "wx" });
+  const location = { root, folders: [] };
+  await invokeTauri(page, "project_library_write_state", { key: "location", json: JSON.stringify(location) });
+  await invokeTauri(page, "project_library_add_reference", { ...location, targetPath: original });
+  const sidecar = path.join(root, "retarget-original.vcut.zeter-link");
+  const old = readFileSync(sidecar);
+  renameSync(original, moved);
+  await page.reload();
+  const find = page.getByRole("button", { name: "Найти файл ссылки retarget-original.vcut" });
+  await expect(find).toBeEnabled();
+  await find.click();
+  const input = page.getByRole("textbox", { name: "Новый путь проекта" });
+  await input.fill(moved);
+  await page.getByRole("button", { name: "Отмена восстановления ссылки" }).click();
+  expect(readFileSync(sidecar)).toEqual(old);
+  await find.click();
+  await input.fill(invalid);
+  await page.getByRole("button", { name: "Восстановить ссылку" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(readFileSync(sidecar)).toEqual(old);
+  await input.fill(moved);
+  await page.getByRole("button", { name: "Восстановить ссылку" }).click();
+  await expect(page.getByText("Ссылка восстановлена. Исходный проект не изменён.")).toBeVisible();
+  const link = page.getByRole("button", { name: "Открыть ссылку retarget-original.vcut" });
+  await expect(link).toBeEnabled();
+  expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ version: 2, targetPath: moved, linkName: "retarget-original.vcut" });
+  expect(readFileSync(moved)).toEqual(bytes);
+  expect(readFileSync(state.workflowProjectPath)).toEqual(fixture);
+  const restarted = await restartTauri(state);
+  await expect(restarted.page.getByRole("button", { name: "Открыть ссылку retarget-original.vcut" })).toBeEnabled();
+  await restarted.page.getByRole("button", { name: "Открыть ссылку retarget-original.vcut" }).click();
+  await expect(restarted.page.getByRole("button", { name: "Главная", exact: true })).toBeEnabled();
+  expect((await invokeTauri<{project: {name: string}}>(restarted.page, "project_snapshot")).project.name).toBe("Восстановленный внешний проект");
+  expect(readFileSync(moved)).toEqual(bytes);
+  await restarted.page.getByRole("button", { name: "Главная", exact: true }).click();
+  await restarted.page.getByRole("button", { name: "Закрыть проект", exact: true }).click();
+  await restarted.page.getByRole("button", { name: "Убрать ссылку retarget-original.vcut" }).click();
+  await expect(restarted.page.getByRole("button", { name: "Открыть ссылку retarget-original.vcut" })).toHaveCount(0);
+  expect(existsSync(sidecar)).toBe(false);
+  expect(readFileSync(moved)).toEqual(bytes);
+});
+
 test("native home creates and reopens projects in real nested folders without overwriting", async () => {
   test.setTimeout(120000);
   const initial = await connectTauri();

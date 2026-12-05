@@ -28,6 +28,8 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
   const [renameName, setRenameName] = useState("");
   const [moving, setMoving] = useState<{ entry: LibraryEntry; from: LibraryLocation } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [retargeting, setRetargeting] = useState<LibraryEntry | null>(null);
+  const [targetDraft, setTargetDraft] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -47,6 +49,7 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
     setLocation(next);
     setQuery("");
     setRenaming(null);
+    setRetargeting(null);
   }
 
   async function selectLocation(next: LibraryLocation): Promise<void> {
@@ -126,7 +129,44 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
     finally { mutationRef.current = false; setMutation(false); }
   }
 
+  function startRetarget(entry: LibraryEntry): void {
+    setRenaming(null);
+    setError(null);
+    setNotice(null);
+    setRetargeting(entry);
+    setTargetDraft("");
+  }
+
+  async function chooseRetargetPath(): Promise<void> {
+    if (!retargeting || busy || mutationRef.current) return;
+    mutationRef.current = true;
+    setMutation(true);
+    try {
+      const target = await openDialog({ title: "Найти внешний проект", multiple: false,
+        filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
+      if (typeof target === "string") setTargetDraft(target);
+    } catch (error) { setError(libraryError(error)); }
+    finally { mutationRef.current = false; setMutation(false); }
+  }
+
+  async function submitRetarget(): Promise<void> {
+    if (!location || !retargeting?.targetPath || !targetDraft.trim() || busy || mutationRef.current || loading || !listing) return;
+    mutationRef.current = true;
+    setMutation(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await projectLibrary.retargetReference(location, retargeting.name, retargeting.targetPath, targetDraft.trim());
+      setRetargeting(null);
+      setTargetDraft("");
+      setNotice("Ссылка восстановлена. Исходный проект не изменён.");
+      setRefresh(value => value + 1);
+    } catch (error) { setError(libraryError(error)); }
+    finally { mutationRef.current = false; setMutation(false); }
+  }
+
   function startRename(entry: LibraryEntry): void {
+    setRetargeting(null);
     setError(null);
     setNotice(null);
     setRenaming(entry);
@@ -189,6 +229,19 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
         <button type="button" disabled={disabled} onClick={() => { setMoving(null); setError(null); }}>Отменить перемещение</button>
       </section>}
       {notice && <p role="status" className="project-library-notice">{notice}</p>}
+      {retargeting && <form className="project-library-recover" aria-label="Восстановление внешней ссылки"
+        onSubmit={event => { event.preventDefault(); void submitRetarget(); }}>
+        <strong>Восстановить {retargeting.name}</strong>
+        <p>Прежний путь: {retargeting.targetPath}</p>
+        <label>Новый путь проекта<input aria-label="Новый путь проекта" value={targetDraft} maxLength={4096}
+          disabled={disabled} onChange={event => setTargetDraft(event.target.value)} placeholder="C:\\Projects\\Project.vcut" autoFocus /></label>
+        <div>
+          <button type="button" disabled={disabled} onClick={() => void chooseRetargetPath()}>Выбрать файл…</button>
+          <button type="submit" disabled={disabled || loading || !listing || !targetDraft.trim()}>Восстановить ссылку</button>
+          <button type="button" aria-label="Отмена восстановления ссылки" disabled={disabled}
+            onClick={() => { setRetargeting(null); setTargetDraft(""); setError(null); }}>Отмена</button>
+        </div>
+      </form>}
       {storageWarning && <p role="status">Не удалось сохранить выбранную папку между запусками.</p>}
       <div className="project-library-tools">
         <form onSubmit={event => { event.preventDefault(); void createFolder(); }}>
@@ -222,8 +275,12 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
               </span>
             </button>
             {!moving && <div className="project-library-entry-actions">
-              {entry.kind === "reference" ? <button type="button" disabled={disabled} aria-label={"Убрать ссылку " + entry.name}
-                title="Убрать только ссылку; исходный проект останется на диске" onClick={() => void removeReference(entry)}>Убрать ссылку</button>
+              {entry.kind === "reference" ? <>
+                {entry.status === "missing" && <button type="button" disabled={disabled || !!retargeting} aria-label={"Найти файл ссылки " + entry.name}
+                  onClick={() => startRetarget(entry)}>Найти файл</button>}
+                <button type="button" disabled={disabled || !!retargeting} aria-label={"Убрать ссылку " + entry.name}
+                  title="Убрать только ссылку; исходный проект останется на диске" onClick={() => void removeReference(entry)}>Убрать ссылку</button>
+              </>
                 : renaming?.path === entry.path ? <form aria-label={"Переименование " + entry.name}
                 onSubmit={event => { event.preventDefault(); void relocate(entry, location, location, renameName); }}>
                 <input aria-label="Новое имя" value={renameName} onChange={event => setRenameName(event.target.value)} maxLength={100} autoFocus />
@@ -232,7 +289,7 @@ export function ProjectLibraryBrowser({ busy, onOpenProject, onCreateProject, on
               </form> : <>
                 <button type="button" disabled={disabled} aria-label={"Переименовать " + entry.name} onClick={() => startRename(entry)}>Переименовать</button>
                 {entry.kind === "project" && <button type="button" disabled={disabled} aria-label={"Переместить " + entry.name}
-                  onClick={() => { setRenaming(null); setNotice(null); setError(null); setMoving({entry, from: location}); }}>Переместить</button>}
+                  onClick={() => { setRenaming(null); setRetargeting(null); setNotice(null); setError(null); setMoving({entry, from: location}); }}>Переместить</button>}
               </>}
             </div>}
           </li>)}

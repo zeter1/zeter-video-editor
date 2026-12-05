@@ -46,6 +46,58 @@ describe("library project references", () => {
     expect(onRelocate).not.toHaveBeenCalled();
   });
 
+  it("offers a recover action only on missing references", async () => {
+    vi.spyOn(projectLibrary, "readState").mockResolvedValue(JSON.stringify(location));
+    vi.spyOn(projectLibrary, "list").mockResolvedValue({ entries: [{
+      name: "Interview.vcut", path: "C:\\Library\\Interviews\\Interview.vcut.zeter-link",
+      kind: "reference", sizeBytes: null, modifiedMs: null, targetPath: target, status: "missing",
+    }], truncated: false });
+    render(<ProjectLibraryBrowser busy={false} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onRelocate={vi.fn()} />);
+    const recover = await screen.findByRole("button", { name: "Найти файл ссылки Interview.vcut" });
+    fireEvent.click(recover);
+    expect(screen.getByRole("textbox", { name: "Новый путь проекта" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Отмена восстановления ссылки" }));
+    expect(screen.queryByRole("textbox", { name: "Новый путь проекта" })).toBeNull();
+  });
+
+  it("keeps the old reference on picker cancel and failed validation, then opens the recovered target", async () => {
+    const moved = "D:\\Moved\\Renamed.vcut";
+    const missing = { name: "Interview.vcut", path: "C:\\Library\\Interviews\\Interview.vcut.zeter-link",
+      kind: "reference" as const, sizeBytes: null, modifiedMs: null, targetPath: target, status: "missing" as const };
+    const available = { ...missing, targetPath: moved, status: "available" as const };
+    vi.spyOn(projectLibrary, "readState").mockResolvedValue(JSON.stringify(location));
+    vi.spyOn(projectLibrary, "list").mockResolvedValueOnce({ entries: [missing], truncated: false })
+      .mockResolvedValue({ entries: [available], truncated: false });
+    const retarget = vi.spyOn(projectLibrary, "retargetReference")
+      .mockRejectedValueOnce("Неверный проект").mockResolvedValueOnce(undefined);
+    const open = vi.fn();
+    picker.mockResolvedValueOnce(null).mockResolvedValueOnce(moved);
+    render(<ProjectLibraryBrowser busy={false} onOpenProject={open} onCreateProject={vi.fn()} onRelocate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Найти файл ссылки Interview.vcut" }));
+    const field = screen.getByRole("textbox", { name: "Новый путь проекта" }) as HTMLInputElement;
+    const browse = screen.getByRole("button", { name: "Выбрать файл…" });
+    fireEvent.click(browse);
+    await waitFor(() => expect(picker).toHaveBeenCalledOnce());
+    await waitFor(() => expect((browse as HTMLButtonElement).disabled).toBe(false));
+    expect(field.value).toBe("");
+    expect(retarget).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: "D:\\invalid.vcut" } });
+    fireEvent.click(screen.getByRole("button", { name: "Восстановить ссылку" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Неверный проект");
+    expect(retarget).toHaveBeenCalledWith(location, "Interview.vcut", target, "D:\\invalid.vcut");
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(browse);
+    await waitFor(() => expect(field.value).toBe(moved));
+    await waitFor(() => expect((browse as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Восстановить ссылку" }));
+    await waitFor(() => expect(retarget).toHaveBeenLastCalledWith(location, "Interview.vcut", target, moved));
+    const restored = await screen.findByRole("button", { name: "Открыть ссылку Interview.vcut" });
+    await waitFor(() => expect((restored as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole("button", { name: "Найти файл ссылки Interview.vcut" })).toBeNull();
+    fireEvent.click(restored);
+    expect(open).toHaveBeenCalledWith(moved);
+  });
+
   it("does not add anything when the picker is cancelled", async () => {
     vi.spyOn(projectLibrary, "readState").mockResolvedValue(JSON.stringify(location));
     vi.spyOn(projectLibrary, "list").mockResolvedValue({ entries: [], truncated: false });
