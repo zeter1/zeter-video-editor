@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "./AppShell";
 import { projectLibrary } from "./projectLibraryClient";
 import { ipcClient } from "../ipc/client";
@@ -27,9 +27,27 @@ const snapshot = {
   }, media: [], sequences: [] },
 };
 
+// jsdom does not implement native dialog showModal/close; keep the actual
+// React dialog and its choices, shim only the browser's open state.
+const dialogMethods = ["showModal", "close"] as const;
+const dialogDescriptors = dialogMethods.map(name => Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, name));
+beforeEach(() => {
+  for (const name of dialogMethods) {
+    if (typeof HTMLDialogElement.prototype[name] !== "function") {
+      Object.defineProperty(HTMLDialogElement.prototype, name, { configurable: true,
+        value(this: HTMLDialogElement) { this.toggleAttribute("open", name === "showModal"); },
+      });
+    }
+  }
+});
 afterEach(() => {
   vi.restoreAllMocks();
   picker.mockReset();
+  dialogMethods.forEach((name, i) => {
+    const descriptor = dialogDescriptors[i];
+    if (descriptor) Object.defineProperty(HTMLDialogElement.prototype, name, descriptor);
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, name);
+  });
 });
 
 describe("Home missing project recovery", () => {
@@ -162,6 +180,65 @@ describe("Home missing project recovery", () => {
     await waitFor(() => expect(picker).toHaveBeenCalledOnce());
   });
 
+
+  it.each(["before retry", "during replacement picker"] as const)("asks again after the active project changed %s", async (when) => {
+    const { button, open, store, write } = await setup();
+    picker.mockResolvedValueOnce(newPath);
+    open.mockResolvedValueOnce(snapshot);
+    fireEvent.click(button);
+    const home = await screen.findByRole("button", { name: /^Главная$/ });
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+
+    const target = "C:\\Projects\\Recovery.vcut";
+    const media = "D:\\Moved\\clip.mp4";
+    const edited = { ...snapshot, revision: 4, project: { ...snapshot.project, name: "Edited" } };
+    const recovered = { ...snapshot, revision: 1, project: { ...snapshot.project, id: "recovered-project", name: "Recovered" } };
+    picker.mockResolvedValueOnce(target);
+    let finishPicker!: (value: string) => void;
+    if (when === "during replacement picker") {
+      picker.mockImplementationOnce(() => new Promise(resolve => { finishPicker = resolve; }));
+    } else picker.mockResolvedValueOnce(media);
+    picker.mockResolvedValueOnce(media);
+    open.mockRejectedValueOnce({ category: "Project", code: "missing_media",
+      message: "Missing media", retryable: true, technical_detail: "fixture",
+      component: "application", operation: "project_open", request_id: null, job_id: null });
+    const relink = vi.spyOn(ipcClient, "projectOpenWithRelink").mockResolvedValue(recovered);
+    fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+    const action = await screen.findByRole("button", { name: "Relink media" });
+
+    vi.spyOn(ipcClient, "undo").mockResolvedValue({ request_id: "undo-after-failed-open", revision: 4, changed_entities: [] });
+    vi.spyOn(ipcClient, "projectSnapshot").mockResolvedValue(edited);
+    if (when === "during replacement picker") {
+      fireEvent.click(action);
+      await waitFor(() => expect(picker).toHaveBeenCalledTimes(3));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    await waitFor(() => expect(store.getState().snapshot).toEqual(edited));
+    write.mockClear();
+
+    if (when === "during replacement picker") finishPicker(media);
+    else fireEvent.click(action);
+    const confirmation = await screen.findByRole("dialog", { name: "Несохранённые изменения" });
+    expect(confirmation.textContent).toContain("Edited");
+    expect(relink).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(store.getState().snapshot).toEqual(edited);
+    expect(write).not.toHaveBeenCalled();
+
+    fireEvent.click(action);
+    const retryConfirmation = await screen.findByRole("dialog", { name: "Несохранённые изменения" });
+    const save = vi.spyOn(ipcClient, "projectSave").mockResolvedValue(edited);
+    if (when === "during replacement picker") {
+      fireEvent.click(within(retryConfirmation).getByRole("button", { name: "Сохранить" }));
+      await waitFor(() => expect(save).toHaveBeenCalledWith(newPath));
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "Не сохранять" }));
+      expect(save).not.toHaveBeenCalled();
+    }
+    await waitFor(() => expect(relink).toHaveBeenCalledWith(target, media));
+    await waitFor(() => expect(store.getState().snapshot).toEqual(recovered));
+  });
 
   it("serializes editor media recovery with keyboard Save and project switching", async () => {
     const { button, open, store } = await setup();

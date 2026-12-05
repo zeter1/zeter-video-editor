@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { mkdirSync, readFileSync, existsSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -382,4 +383,71 @@ test("native home creates and reopens projects in real nested folders without ov
   await expect(next.getByRole("region", { name: "Текущий проект" })).toHaveCount(0);
   expect(JSON.parse(readFileSync(moved, "utf8")).revision).toBe(real.revision + 1);
   expect(readFileSync(media, "utf8")).toBe("immutable fixture");
+});
+
+test("native media relink rechecks dirty project after failed Open", async () => {
+  test.setTimeout(120000);
+  const initial = await connectTauri();
+  const { page, state } = await restartTauri(initial.state);
+  const dir = path.join(path.dirname(state.projectPath), "stale-relink");
+  mkdirSync(dir);
+  const active = path.join(dir, "Active.vcut");
+  const target = path.join(dir, "Target.vcut");
+  const a = JSON.parse(readFileSync(state.projectPath, "utf8"));
+  a.project.name = "Relink active";
+  const b = JSON.parse(readFileSync(state.workflowProjectPath, "utf8"));
+  b.project.id = randomUUID();
+  b.project.name = "Relink target";
+  const source = b.project.media[0].absolute_path as string;
+  const sourceBefore = readFileSync(source);
+  b.project.media[0].absolute_path = path.join(dir, "missing.mp4");
+  b.project.media[0].project_relative_path = "missing.mp4";
+  const targetBefore = Buffer.from(JSON.stringify(b));
+  writeFileSync(active, JSON.stringify(a), { flag: "wx" });
+  writeFileSync(target, targetBefore, { flag: "wx" });
+  const readSnapshot = () => invokeTauri<{revision: number; project: {id: string; media: {absolute_path: string}[]}}>(page, "project_snapshot");
+  const home = page.getByRole("button", { name: "Главная", exact: true });
+  await invokeTauri(page, "project_library_write_state", { key: "recent", json: JSON.stringify([
+    { path: active, name: a.project.name, openedAt: 1, durationUs: 0 },
+  ]) });
+  await page.reload();
+  await page.getByRole("button", { name: "Открыть Relink active", exact: true }).click();
+  await expect(home).toBeEnabled();
+  await page.locator(".project-caption").click();
+  await page.keyboard.press("m");
+  await expect(page.locator(".project-caption")).toContainText("r" + (a.revision + 1));
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => JSON.parse(readFileSync(active, "utf8")).revision).toBe(a.revision + 1);
+  await expect(home).toBeEnabled();
+  const activeBefore = readFileSync(active);
+  await Promise.all([
+    chooseNativeDialog(state.pid, "Открыть проект", target),
+    page.getByRole("button", { name: "Open project", exact: true }).click(),
+  ]);
+  const relink = page.getByRole("button", { name: "Relink media", exact: true });
+  await expect(relink).toBeVisible();
+  expect((await readSnapshot()).project.id).toBe(a.project.id);
+  await page.getByRole("button", { name: "Отменить", exact: true }).click();
+  await expect(page.locator(".project-caption")).toContainText("r" + (a.revision + 2));
+  const edited = await readSnapshot();
+  const decision = page.getByRole("dialog", { name: "Несохранённые изменения" });
+  await Promise.all([chooseNativeDialog(state.pid, "Указать исходный файл", source), relink.click()]);
+  await expect(decision).toBeVisible();
+  await decision.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(decision).toHaveCount(0);
+  expect(await readSnapshot()).toEqual(edited);
+  expect(readFileSync(active)).toEqual(activeBefore);
+  expect(readFileSync(target)).toEqual(targetBefore);
+  await Promise.all([chooseNativeDialog(state.pid, "Указать исходный файл", source), relink.click()]);
+  await expect(decision).toBeVisible();
+  await decision.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(home).toBeEnabled();
+  const recovered = await readSnapshot();
+  expect(recovered.project.id).toBe(b.project.id);
+  expect(path.resolve(recovered.project.media[0].absolute_path)).toBe(path.resolve(source));
+  expect(JSON.parse(readFileSync(active, "utf8")).revision).toBe(edited.revision);
+  expect(readFileSync(target)).toEqual(targetBefore);
+  await page.keyboard.press("Control+s");
+  await expect.poll(() => JSON.parse(readFileSync(target, "utf8")).project.media[0].absolute_path).toBe(recovered.project.media[0].absolute_path);
+  expect(readFileSync(source)).toEqual(sourceBefore);
 });

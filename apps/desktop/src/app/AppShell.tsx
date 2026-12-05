@@ -204,6 +204,7 @@ export function AppShell({
   }
   const [pendingOpenPath, setPendingOpenPath] = useState<string | null>(null);
   const pendingMissingRecent = useRef<string | undefined>(undefined);
+  const pendingOpenSource = useRef<{ projectId: string | null; revision: number | null } | null>(null);
   const [openError, setOpenError] = useState<AppErrorDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [exportStarting, setExportStarting] = useState(false);
@@ -544,7 +545,7 @@ export function AppShell({
       setProjectPath(null);
       setSavedRevision(null);
       setHomeVisible(false);
-      setPendingOpenPath(null); pendingMissingRecent.current = undefined;
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
       setOpenError(null);
       setAiOpen(false);
       setShortSource(null);
@@ -573,7 +574,7 @@ export function AppShell({
       setProjectPath(path);
       setSavedRevision(snapshot.revision);
       setHomeVisible(false);
-      setPendingOpenPath(null); pendingMissingRecent.current = undefined;
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
       setOpenError(null);
       await recordRecent(path, snapshot);
     } catch (error) {
@@ -594,7 +595,7 @@ export function AppShell({
       setHomeVisible(false);
       transientStore.reset();
       setProjectPath(null);
-      setPendingOpenPath(null); pendingMissingRecent.current = undefined;
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
       setOpenError(null);
     } catch (error) {
       const message = appError(error)?.message ?? "Не удалось создать проект.";
@@ -609,6 +610,7 @@ export function AppShell({
         filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
       if (!path || Array.isArray(path)) return;
       if (showProjectHome && !await allowProjectSwitch()) return;
+      const source = projectStore.getState();
       try {
         const snapshot = await client.projectOpen(path);
         projectStore.applySnapshot(snapshot);
@@ -617,13 +619,14 @@ export function AppShell({
         setHomeVisible(false);
         transientStore.reset();
         setProjectPath(path);
-        setPendingOpenPath(null); pendingMissingRecent.current = undefined;
+        setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
         setOpenError(null);
       } catch (error) {
         const typed = appError(error);
         if (typed?.category === "Project" &&
             (typed.code === "missing_media" || typed.code === "media_identity_mismatch")) {
           pendingMissingRecent.current = missingPath;
+          pendingOpenSource.current = { projectId: source.snapshot?.project.id ?? null, revision: source.revision };
           setPendingOpenPath(path);
           setOpenError(typed);
         } else {
@@ -643,9 +646,26 @@ export function AppShell({
     if (action !== "relink-media" || !pendingOpenPath) {
       return;
     }
+    const authorization = pendingOpenSource.current;
     const replacementPath = await openDialog({ title: "Указать исходный файл", multiple: false });
     if (!replacementPath || Array.isArray(replacementPath)) {
       return;
+    }
+
+    if (showProjectHome) {
+      // The failed Open did not replace the active project. Its discard/save
+      // decision cannot authorize a different project or a later revision.
+      if (!authorization || pendingOpenSource.current !== authorization) return;
+      const current = projectStore.getState();
+      if (current.pendingRevision !== null ||
+          (current.snapshot?.project.id ?? null) !== authorization.projectId ||
+          current.revision !== authorization.revision) {
+        if (!await allowProjectSwitch()) return;
+        const after = projectStore.getState();
+        if (pendingOpenSource.current !== authorization ||
+            after.snapshot?.project.id !== current.snapshot?.project.id ||
+            after.revision !== current.revision || after.pendingRevision !== null) return;
+      }
     }
 
     try {
@@ -660,7 +680,7 @@ export function AppShell({
       setSavedRevision(null);
       setHomeVisible(false);
       await recordRecent(pendingOpenPath, snapshot, pendingMissingRecent.current);
-      setPendingOpenPath(null); pendingMissingRecent.current = undefined;
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
       setOpenError(null);
     } catch (error) {
       const typed = appError(error);
@@ -1141,7 +1161,7 @@ export function AppShell({
         {dirtyDecision !== null && <UnsavedProjectDialog name={dirtyDecision} onChoice={resolveDirtyChoice} />}
         {openError ? <ErrorDialog error={openError}
           onAction={action => void runHomeOperation(() => handleOpenRecoveryAction(action))}
-          onDismiss={() => { setOpenError(null); setPendingOpenPath(null); pendingMissingRecent.current = undefined; }} />
+          onDismiss={() => { setOpenError(null); setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null; }} />
           : (homeError ?? projectState.errorMessage) ? <div className="error-banner" role="alert">{homeError ?? projectState.errorMessage}</div> : null}
       </main>
     );
@@ -1380,7 +1400,7 @@ export function AppShell({
           onAction={(action) => void (showProjectHome ? runHomeOperation(() => handleOpenRecoveryAction(action)) : handleOpenRecoveryAction(action))}
           onDismiss={() => {
             setOpenError(null);
-            setPendingOpenPath(null); pendingMissingRecent.current = undefined;
+            setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
           }}
         />
       ) : projectState.errorMessage ? (
