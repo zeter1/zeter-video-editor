@@ -1377,7 +1377,7 @@ export function AppShell({
       {openError ? (
         <ErrorDialog
           error={openError}
-          onAction={(action) => void handleOpenRecoveryAction(action)}
+          onAction={(action) => void (showProjectHome ? runHomeOperation(() => handleOpenRecoveryAction(action)) : handleOpenRecoveryAction(action))}
           onDismiss={() => {
             setOpenError(null);
             setPendingOpenPath(null); pendingMissingRecent.current = undefined;

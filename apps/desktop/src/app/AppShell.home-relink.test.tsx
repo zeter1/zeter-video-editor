@@ -162,4 +162,42 @@ describe("Home missing project recovery", () => {
     await waitFor(() => expect(picker).toHaveBeenCalledOnce());
   });
 
+
+  it("serializes editor media recovery with keyboard Save and project switching", async () => {
+    const { button, open, store } = await setup();
+    picker.mockResolvedValueOnce(newPath);
+    open.mockResolvedValueOnce(snapshot);
+    fireEvent.click(button);
+    const home = await screen.findByRole("button", { name: /^Главная$/ });
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+
+    const target = "C:\\Projects\\Recovery.vcut";
+    const media = "D:\\Moved\\clip.mp4";
+    const recovered = { ...snapshot, revision: 1, project: { ...snapshot.project, id: "recovered-project", name: "Recovered" } };
+    picker.mockResolvedValueOnce(target).mockResolvedValueOnce(media);
+    open.mockRejectedValueOnce({ category: "Project", code: "missing_media",
+      message: "Missing media", retryable: true, technical_detail: "fixture",
+      component: "application", operation: "project_open", request_id: null, job_id: null });
+    fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+    const action = await screen.findByRole("button", { name: "Relink media" });
+    await waitFor(() => expect(picker).toHaveBeenCalledTimes(2));
+    let finish!: (value: typeof snapshot) => void;
+    const relink = vi.spyOn(ipcClient, "projectOpenWithRelink").mockImplementation(() =>
+      new Promise(resolve => { finish = resolve; }));
+    const save = vi.spyOn(ipcClient, "projectSave").mockResolvedValue(snapshot);
+    fireEvent.click(action);
+    await waitFor(() => expect(relink).toHaveBeenCalledWith(target, media));
+    try {
+      fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+      expect(save).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+      expect(picker).toHaveBeenCalledTimes(3);
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally { finish(recovered); }
+    await waitFor(() => expect(store.getState().snapshot).toEqual(recovered));
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+    save.mockResolvedValueOnce(recovered);
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(save).toHaveBeenCalledWith(target));
+  });
 });
