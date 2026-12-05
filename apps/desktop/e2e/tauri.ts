@@ -4,12 +4,14 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { captureProcessIdentity, stopOwnedProcessTree } from "./windows-processes";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATE_PATH = path.resolve(HERE, "../../../target/task19-e2e/state.json");
 
 export interface E2EState {
   pid: number;
+  createdAt: string;
   port: number;
   app: string;
   runtimeDir: string;
@@ -41,6 +43,7 @@ export async function connectTauri(): Promise<{
   if (
     sharedConnection &&
     sharedConnection.state.pid === state.pid &&
+    sharedConnection.state.createdAt === state.createdAt &&
     sharedConnection.browser.isConnected() &&
     !sharedConnection.page.isClosed()
   ) {
@@ -107,28 +110,13 @@ export async function restartTauri(
   state: E2EState,
 ): Promise<{ browser: Browser; page: Page; state: E2EState }> {
   const previous = await cdpEndpoint(state.port);
-  // CDP can disappear while WebView2 child processes are still releasing
-  // the profile. Record the owned tree before terminating it, not just the port.
-  const owned = JSON.parse(execFileSync("powershell.exe", ["-NoProfile", "-Command",
-    `$all = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId); $ids = @(${state.pid}); do { $count = $ids.Count; $ids += @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object ProcessId) } while ($ids.Count -gt $count); ConvertTo-Json -InputObject @($ids) -Compress`],
-    { encoding: "utf8", windowsHide: true, timeout: 10000 }).trim()) as number[];
-  const isAlive = (pid: number) => {
-    try { process.kill(pid, 0); return true; }
-    catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
-  };
-  try {
-    execFileSync("taskkill.exe", ["/PID", String(state.pid), "/T", "/F"], {
-      stdio: "ignore",
-    });
-  } catch {
-    // The crash simulation is idempotent if the process already exited.
-  }
-
-  // Ensure the old CDP endpoint really stopped before reusing its profile and
-  // port. A stale endpoint must never satisfy the restarted-process assertion.
+  // Use process identities, not numeric PIDs, to avoid following stale
+  // ParentProcessId links or killing another application's recycled PID.
+  const owned = await stopOwnedProcessTree(state);
+  // A stale endpoint must never satisfy the restarted-process assertion.
   const shutdownDeadline = Date.now() + 10_000;
-  while (owned.some(isAlive) || await cdpEndpoint(state.port)) {
-    if (Date.now() >= shutdownDeadline) throw new Error(`Old Tauri process tree or CDP endpoint did not shut down; alive=${owned.filter(isAlive).join(",")}`);
+  while (await cdpEndpoint(state.port)) {
+    if (Date.now() >= shutdownDeadline) throw new Error("Old Tauri CDP endpoint did not shut down");
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   sharedConnection = null;
@@ -154,8 +142,11 @@ export async function restartTauri(
   child.stderr?.on("data", bytes => record("stderr: " + bytes.toString()));
   child.on("error", error => record("spawn: " + error.message));
   child.on("exit", (code, signal) => record(`exit: ${code}, ${signal}`));
-  const nextState = { ...state, pid: child.pid ?? 0 };
-  if (!nextState.pid) throw new Error("restarted Tauri process has no pid");
+  if (!child.pid) throw new Error("restarted Tauri process has no pid");
+  let identity;
+  try { identity = captureProcessIdentity(child.pid, state.app); }
+  catch (error) { child.kill(); throw error; }
+  const nextState = { ...state, ...identity };
   writeFileSync(STATE_PATH, JSON.stringify(nextState, null, 2));
   await waitForCdp(state.port, child, previous, () => diagnosticTail);
   record("Fresh CDP endpoint confirmed");

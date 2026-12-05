@@ -11,6 +11,7 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { captureProcessIdentity } from "./windows-processes";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../../..");
@@ -411,11 +412,15 @@ export default async function globalSetup(): Promise<void> {
     }
   });
 
+  if (!child.pid) throw new Error("Tauri E2E app has no pid");
+  let identity;
+  try { identity = captureProcessIdentity(child.pid, app); }
+  catch (error) { child.kill(); throw error; }
   writeFileSync(
     STATE,
     JSON.stringify(
       {
-        pid: child.pid,
+        ...identity,
         port,
         app,
         runtimeDir: RUNTIME,
