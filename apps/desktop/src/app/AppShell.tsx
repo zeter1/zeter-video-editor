@@ -137,6 +137,8 @@ export function AppShell({
   const [homeBusy, setHomeBusy] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
   const homeOperationRef = useRef(false);
+  const switchReleaseRef = useRef<(() => void) | null>(null);
+  const [switchPending, setSwitchPending] = useState(false);
   const [dirtyDecision, setDirtyDecision] = useState<string | null>(null);
   const decisionRef = useRef<((choice: UnsavedChoice) => void) | null>(null);
 
@@ -200,7 +202,25 @@ export function AppShell({
     setHomeBusy(true);
     setHomeError(null);
     try { await operation(); }
-    finally { homeOperationRef.current = false; setHomeBusy(false); }
+    finally {
+      switchReleaseRef.current?.();
+      switchReleaseRef.current = null;
+      setSwitchPending(false);
+      homeOperationRef.current = false;
+      setHomeBusy(false);
+    }
+  }
+
+  function lockProjectSwitch(): boolean {
+    if (switchReleaseRef.current) return true;
+    const release = projectStore.tryBeginProjectSwitch();
+    if (!release) {
+      setHomeError("Дождитесь завершения изменения проекта и повторите действие.");
+      return false;
+    }
+    switchReleaseRef.current = release;
+    setSwitchPending(true);
+    return true;
   }
   const [pendingOpenPath, setPendingOpenPath] = useState<string | null>(null);
   const pendingMissingRecent = useRef<string | undefined>(undefined);
@@ -253,6 +273,8 @@ export function AppShell({
   async function applyToolbarMutation(
     mutation: () => Promise<import("../generated/ipc").CommandResultDto>,
   ): Promise<void> {
+    const release = projectStore.tryBeginMutation();
+    if (!release) return;
     try {
       const result = await mutation();
       await client.reconcileCommandResult(projectStore, result);
@@ -260,17 +282,18 @@ export function AppShell({
       projectStore.setError(
         error instanceof Error ? error.message : "Project operation failed.",
       );
-    }
+    } finally { release(); }
   }
 
   async function handleEditCommand(command: EditCommand): Promise<boolean> {
     const revision = projectStore.getState().revision;
-    if (revision === null) {
-      projectStore.setError("Open a project before editing.");
-      return false;
-    }
-
+    const release = projectStore.tryBeginMutation();
+    if (!release) return false;
     try {
+      if (revision === null) {
+        projectStore.setError("Open a project before editing.");
+        return false;
+      }
       const result = await client.executeEditCommand({
         request_id: requestId(),
         expected_revision: revision,
@@ -283,7 +306,7 @@ export function AppShell({
         error instanceof Error ? error.message : "Edit operation failed.",
       );
       return false;
-    }
+    } finally { release(); }
   }
 
   async function handleCreateSequence(): Promise<void> {
@@ -463,6 +486,8 @@ export function AppShell({
         return;
       }
     }
+    const release = projectStore.tryBeginMutation();
+    if (!release) return;
     creatingShortRef.current = true;
     setCreatingShort(true);
     try {
@@ -496,6 +521,7 @@ export function AppShell({
       projectStore.setError(appError(error)?.message ??
         (error instanceof Error ? error.message : "Не удалось создать Short из хайлайта."));
     } finally {
+      release();
       creatingShortRef.current = false;
       setCreatingShort(false);
       setShortLoop(null);
@@ -516,6 +542,7 @@ export function AppShell({
   }, [client, projectStore]);
 
   async function allowProjectSwitch(): Promise<boolean> {
+    if (!lockProjectSwitch()) return false;
     const current = projectStore.getState();
     if (!current.snapshot) return true;
     if (current.pendingRevision !== null) {
@@ -655,7 +682,7 @@ export function AppShell({
     if (showProjectHome) {
       // The failed Open did not replace the active project. Its discard/save
       // decision cannot authorize a different project or a later revision.
-      if (!authorization || pendingOpenSource.current !== authorization) return;
+      if (!authorization || pendingOpenSource.current !== authorization || !lockProjectSwitch()) return;
       const current = projectStore.getState();
       if (current.pendingRevision !== null ||
           (current.snapshot?.project.id ?? null) !== authorization.projectId ||
@@ -798,7 +825,13 @@ export function AppShell({
     const supported = new Set(["mp4","mov","mkv","avi","webm","mp3","wav","flac","aac","m4a",
       "ogg","opus","png","jpg","jpeg","gif","bmp","webp"]);
     const selected = paths.filter((path) => supported.has(path.split(".").pop()?.toLowerCase() ?? ""));
-    if (!selected.length) { projectStore.setError("Выберите видео, аудио или изображение."); return; }
+    const release = projectStore.tryBeginMutation();
+    if (!release) return;
+    if (!selected.length) {
+      release();
+      projectStore.setError("Выберите видео, аудио или изображение.");
+      return;
+    }
     setBusy(true);
     try {
       if (projectStore.getState().revision === null) {
@@ -825,7 +858,7 @@ export function AppShell({
       }
     } catch (error) {
       projectStore.setError(appError(error)?.message ?? (error instanceof Error ? error.message : "Ошибка импорта."));
-    } finally { setBusy(false); }
+    } finally { release(); setBusy(false); }
   }
 
   useEffect(() => {
@@ -841,6 +874,8 @@ export function AppShell({
   }, [client, projectStore, showProjectHome, isProjectHome]);
 
   async function handleImport(): Promise<void> {
+    const release = projectStore.tryBeginMutation();
+    if (!release) return;
     const intendedSequenceId = resolveSequence(
       projectStore.getState().snapshot?.project.sequences ?? [],
       transientStore.getState().selectedSequenceId,
@@ -851,10 +886,12 @@ export function AppShell({
           "mp3","wav","flac","aac","m4a","ogg","opus","png","jpg","jpeg","gif","bmp","webp"] }] });
       if (files) await importPaths(Array.isArray(files) ? files : [files], intendedSequenceId);
     } catch { projectStore.setError("Не удалось выбрать файлы."); }
+    finally { release(); }
   }
 
   async function handleSave(): Promise<boolean> {
     if (actions) { actions.saveProject(); return false; }
+    if (showProjectHome && !lockProjectSwitch()) return false;
     try {
       const path = projectPath ?? await saveDialog({ title: "Сохранить проект",
         defaultPath: "Проект.vcut", filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
@@ -1185,13 +1222,14 @@ export function AppShell({
         onSave={() => void (showProjectHome ? runHomeOperation(async () => { await handleSave(); }) : handleSave())}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        mutationDisabled={switchPending}
         onExportSupportBundle={() => void handleExportSupportBundle()}
         onExportMp4={() => void handleExportMp4()}
         onExportQueue={() => void handleExportQueue()}
         exportDisabled={exportStarting}
       />
 
-      <div className="sequence-switcher" role="group" aria-label="Работа с последовательностями">
+      <div className="sequence-switcher" role="group" aria-label="Работа с последовательностями" inert={switchPending}>
         <label htmlFor="active-sequence">Последовательность</label>
         <select id="active-sequence" aria-label="Последовательность"
           value={activeSequence?.id ?? ""}
@@ -1305,7 +1343,7 @@ export function AppShell({
           }} />
       ) : null}
 
-      <div className="workspace-grid">
+      <div className="workspace-grid" inert={switchPending} aria-busy={switchPending}>
         <LeftPanel
           media={project?.media ?? []}
           onImport={() => void handleImport()}
@@ -1335,6 +1373,7 @@ export function AppShell({
               selectedClipId={selectedClip?.id ?? null}
               mediaId={selectedClip?.kind === "Video" || selectedClip?.kind === "Audio"
                 ? selectedClip.media_id : null}
+              beginProjectMutation={projectStore.tryBeginMutation}
               onTranscriptionApplied={async (result) => {
                 await client.reconcileCommandResult(projectStore, result);
               }}
@@ -1399,13 +1438,14 @@ export function AppShell({
           error={openError}
           onAction={(action) => void (showProjectHome ? runHomeOperation(() => handleOpenRecoveryAction(action)) : handleOpenRecoveryAction(action))}
           onDismiss={() => {
+            if (homeOperationRef.current) return;
             setOpenError(null);
             setPendingOpenPath(null); pendingMissingRecent.current = undefined; pendingOpenSource.current = null;
           }}
         />
-      ) : projectState.errorMessage ? (
+      ) : (homeError || projectState.errorMessage) ? (
         <div className="error-banner" role="alert">
-          {projectState.errorMessage}
+          {homeError || projectState.errorMessage}
         </div>
       ) : null}
     </main>

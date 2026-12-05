@@ -38,6 +38,34 @@ const initialState = (): ProjectStoreState => ({
 export class ProjectStore {
   private state: ProjectStoreState = initialState();
   private readonly listeners = new Set<Listener>();
+  private activeMutations = 0;
+  private switchingProject = false;
+
+  // A mutation owns its lease from before IPC (including media probing) until
+  // the authoritative snapshot has been reconciled. pendingRevision alone
+  // cannot describe requests that have not yet returned their first reply.
+  tryBeginMutation = (): (() => void) | null => {
+    if (this.switchingProject) return null;
+    this.activeMutations += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.activeMutations -= 1;
+    };
+  };
+
+  // Mutually exclusive with every mutation lease, across snapshot/clear.
+  tryBeginProjectSwitch(): (() => void) | null {
+    if (this.switchingProject || this.activeMutations !== 0) return null;
+    this.switchingProject = true;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.switchingProject = false;
+    };
+  }
 
   getState = (): ProjectStoreState => this.state;
 

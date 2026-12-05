@@ -240,6 +240,116 @@ describe("Home missing project recovery", () => {
     await waitFor(() => expect(store.getState().snapshot).toEqual(recovered));
   });
 
+  it.each(["open", "relink"] as const)("does not send editor Undo/Redo during an authorized %s", async (operation) => {
+    const { button, open, store } = await setup();
+    picker.mockResolvedValueOnce(newPath);
+    open.mockResolvedValueOnce(snapshot);
+    fireEvent.click(button);
+    const home = await screen.findByRole("button", { name: /^Главная$/ });
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+
+    const target = "C:\\Projects\\Recovery.vcut";
+    const media = "D:\\Moved\\clip.mp4";
+    const recovered = { ...snapshot, project: { ...snapshot.project, id: "another-project", name: "Another" } };
+    picker.mockResolvedValueOnce(target);
+    let finish!: (value: typeof snapshot) => void;
+    if (operation === "open") {
+      open.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+      await waitFor(() => expect(open).toHaveBeenLastCalledWith(target));
+    } else {
+      picker.mockResolvedValueOnce(media);
+      open.mockRejectedValueOnce({ category: "Project", code: "missing_media",
+        message: "Missing media", retryable: true, technical_detail: "fixture",
+        component: "application", operation: "project_open", request_id: null, job_id: null });
+      fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+      const action = await screen.findByRole("button", { name: "Relink media" });
+      const relink = vi.spyOn(ipcClient, "projectOpenWithRelink").mockImplementation(() =>
+        new Promise(resolve => { finish = resolve; }));
+      fireEvent.click(action);
+      await waitFor(() => expect(relink).toHaveBeenCalledWith(target, media));
+    }
+    const edited = { ...snapshot, revision: 4 };
+    const undo = vi.spyOn(ipcClient, "undo").mockResolvedValue({ request_id: "undo", revision: 4, changed_entities: [] });
+    const redo = vi.spyOn(ipcClient, "redo").mockResolvedValue({ request_id: "redo", revision: 4, changed_entities: [] });
+    vi.spyOn(ipcClient, "projectSnapshot").mockResolvedValue(edited);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+      fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+      expect(undo).not.toHaveBeenCalled();
+      expect(redo).not.toHaveBeenCalled();
+    } finally { finish(recovered); }
+    await waitFor(() => expect(store.getState().snapshot).toEqual(recovered));
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+    const after = { ...recovered, revision: 4 };
+    vi.mocked(ipcClient.projectSnapshot).mockResolvedValue(after);
+    fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    await waitFor(() => expect(store.getState().snapshot).toEqual(after));
+    expect(undo).toHaveBeenCalledOnce();
+  });
+
+  it("refuses to open another project while media probing is still in flight", async () => {
+    const { button, open, store } = await setup();
+    picker.mockResolvedValueOnce(newPath);
+    open.mockResolvedValueOnce(snapshot);
+    fireEvent.click(button);
+    const home = await screen.findByRole("button", { name: /^Главная$/ });
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+    const result = { request_id: "import", revision: 4, changed_entities: [] };
+    const edited = { ...snapshot, revision: 4 };
+    let finish!: (value: typeof result) => void;
+    const importing = vi.spyOn(ipcClient, "importMediaPath").mockImplementation(() =>
+      new Promise(resolve => { finish = resolve; }));
+    vi.spyOn(ipcClient, "projectSnapshot").mockResolvedValue(edited);
+    picker.mockResolvedValueOnce(["D:\\Moved\\clip.mp4"]);
+    fireEvent.click(screen.getByRole("button", { name: "Импорт" }));
+    await waitFor(() => expect(importing).toHaveBeenCalledOnce());
+    try {
+      picker.mockResolvedValueOnce("C:\\Projects\\Other.vcut");
+      fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+      await screen.findByText("Дождитесь завершения изменения проекта и повторите действие.");
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally { finish(result); }
+    await waitFor(() => expect(store.getState().snapshot).toEqual(edited));
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+    picker.mockResolvedValueOnce("C:\\Projects\\Other.vcut");
+    fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+    const confirmation = await screen.findByRole("dialog", { name: "Несохранённые изменения" });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Отмена" }));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a switch while Undo is still awaiting its first Rust reply", async () => {
+    const { button, open, store } = await setup();
+    picker.mockResolvedValueOnce(newPath);
+    open.mockResolvedValueOnce(snapshot);
+    fireEvent.click(button);
+    const home = await screen.findByRole("button", { name: /^Главная$/ });
+    await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+    const edited = { ...snapshot, revision: 4 };
+    const result = { request_id: "undo", revision: 4, changed_entities: [] };
+    let finish!: (value: typeof result) => void;
+    const undo = vi.spyOn(ipcClient, "undo").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    vi.spyOn(ipcClient, "projectSnapshot").mockResolvedValue(edited);
+    const target = "C:\\Projects\\Another.vcut";
+    const another = { ...snapshot, project: { ...snapshot.project, id: "another-project", name: "Another" } };
+    picker.mockResolvedValue(target);
+    open.mockResolvedValue(another);
+    fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    expect(undo).toHaveBeenCalledOnce();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+      await waitFor(() => expect(picker).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect((home as HTMLButtonElement).disabled).toBe(false));
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally { finish(result); }
+    await waitFor(() => expect(store.getState().snapshot).toEqual(edited));
+    fireEvent.click(screen.getByRole("button", { name: "Open project" }));
+    const confirmation = await screen.findByRole("dialog", { name: "Несохранённые изменения" });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Отмена" }));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it("serializes editor media recovery with keyboard Save and project switching", async () => {
     const { button, open, store } = await setup();
     picker.mockResolvedValueOnce(newPath);

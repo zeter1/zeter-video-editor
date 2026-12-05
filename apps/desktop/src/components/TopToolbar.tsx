@@ -11,6 +11,7 @@ interface TopToolbarProps {
   onSave: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  mutationDisabled?: boolean;
   onExportSupportBundle: () => void;
   onExportMp4: () => void;
   onExportQueue?: () => void;
@@ -28,6 +29,7 @@ export function TopToolbar({
   onSave,
   onUndo,
   onRedo,
+  mutationDisabled = false,
   onExportSupportBundle,
   onExportMp4,
   onExportQueue,
@@ -62,8 +64,8 @@ export function TopToolbar({
           Сохранить
         </button>
         <span className="toolbar-divider" aria-hidden="true" />
-        <button type="button" onClick={onUndo} disabled={!canMutate}>Отменить</button>
-        <button type="button" onClick={onRedo} disabled={!canMutate}>Повторить</button>
+        <button type="button" onClick={onUndo} disabled={!canMutate || mutationDisabled}>Отменить</button>
+        <button type="button" onClick={onRedo} disabled={!canMutate || mutationDisabled}>Повторить</button>
         <span className="toolbar-divider" aria-hidden="true" />
         <button type="button" aria-label="Экспорт MP4" onClick={onExportMp4}
           disabled={!hasProject || exportDisabled}>
