@@ -31,6 +31,17 @@ test("native home shows a real source frame and falls back when media disappears
   const libraryCard = page.getByRole("button", { name: "Открыть файл Thumbnail.vcut" });
   await libraryCard.scrollIntoViewIfNeeded();
   const libraryImage = libraryCard.getByTestId("project-source-thumbnail");
+  // Refresh deliberately unmounts the old list while the native directory read
+  // runs. Wait for that exact card to detach, then resolve the replacement.
+  const refreshLibrary = async () => {
+    const previous = await libraryCard.elementHandle();
+    try {
+      await page.getByRole("button", { name: "Обновить папку", exact: true }).click();
+      await page.waitForFunction(node => !node.isConnected, previous);
+      await expect(libraryCard).toBeVisible();
+      await libraryCard.scrollIntoViewIfNeeded();
+    } finally { await previous.dispose(); }
+  };
   await expect(libraryImage).toBeVisible({timeout: 15_000});
   await expect.poll(() => libraryImage.evaluate((node: HTMLImageElement) => [node.naturalWidth, node.naturalHeight])).toEqual([640, 360]);
   const firstSrc = await libraryImage.getAttribute("src");
@@ -47,8 +58,7 @@ test("native home shows a real source frame and falls back when media disappears
   const held = localMedia + ".held";
   renameSync(localMedia, held);
   try {
-    await page.getByRole("button", { name: "Обновить папку", exact: true }).click();
-    await libraryCard.scrollIntoViewIfNeeded();
+    await refreshLibrary();
     await expect(libraryCard.getByText("VCUT", { exact: true })).toBeVisible();
     await expect(libraryImage).toHaveCount(0);
     await page.getByRole("button", { name: "Обновить", exact: true }).click();
@@ -57,8 +67,7 @@ test("native home shows a real source frame and falls back when media disappears
     await expect(recentImage).toHaveCount(0);
     expect(await invokeTauri(page, "project_library_thumbnail", { path: projectPath })).toBeNull();
   } finally { renameSync(held, localMedia); }
-  await page.getByRole("button", { name: "Обновить папку", exact: true }).click();
-  await libraryCard.scrollIntoViewIfNeeded();
+  await refreshLibrary();
   await expect(libraryImage).toBeVisible({timeout: 15_000});
   await expect(libraryImage).toHaveAttribute("src", firstSrc!);
   expect(readFileSync(projectPath)).toEqual(projectBytes);
