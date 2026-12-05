@@ -1,7 +1,25 @@
 import { expect, test } from "@playwright/test";
 import { mkdirSync, readFileSync, existsSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { connectTauri, invokeTauri, restartTauri } from "./tauri";
+
+const runPicker = promisify(execFile);
+const pickerScript = fileURLToPath(new URL("./native-file-picker.ps1", import.meta.url));
+async function chooseMissingProject(ownerPid: number, selectedPath?: string): Promise<void> {
+  const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", pickerScript,
+    "-OwnerPid", String(ownerPid), "-Title", "Найти перемещённый проект"];
+  if (selectedPath === undefined) args.push("-Cancel");
+  else args.push("-SelectedPath", selectedPath);
+  try {
+    await runPicker("powershell.exe", args, { timeout: 20_000, windowsHide: true });
+  } catch (error) {
+    const detail = error as Error & { stdout?: string; stderr?: string; killed?: boolean; signal?: string };
+    throw new Error(`${detail.message}; killed=${detail.killed}; signal=${detail.signal}; stdout=${detail.stdout}; stderr=${detail.stderr}`);
+  }
+}
 
 test("native home creates and reopens projects in real nested folders without overwriting", async () => {
   test.setTimeout(120000);
@@ -87,11 +105,37 @@ test("native home creates and reopens projects in real nested folders without ov
   const snapshot = await invokeTauri<{project: {name: string}}>(next, "project_snapshot");
   expect(snapshot.project.name).toBe("Первый");
   await next.getByRole("button", { name: "Главная", exact: true }).click();
-  renameSync(second, second + ".backup");
+  const secondBytes = readFileSync(second);
+  const movedSecond = path.join(path.dirname(second), "Второй перенесён.vcut");
+  renameSync(second, movedSecond);
   await next.getByRole("button", { name: "Обновить", exact: true }).click();
   await expect(next.getByText("Файл не найден", { exact: true })).toBeVisible();
+  const findMissing = next.getByRole("button", { name: "Найти файл: Второй" });
+  const readHistory = async () => JSON.parse(await invokeTauri<string>(next, "project_library_read_state", { key: "recent" })) as { path: string }[];
+  const historyBefore = await readHistory();
+  await Promise.all([chooseMissingProject(restarted.state.pid), findMissing.click()]);
+  await expect(findMissing).toBeEnabled();
+  expect(await readHistory()).toEqual(historyBefore);
+  expect((await invokeTauri<{project: {name: string}}>(next, "project_snapshot")).project.name).toBe("Первый");
+  const invalid = path.join(path.dirname(second), "invalid.vcut");
+  writeFileSync(invalid, "not a project", {flag: "wx"});
+  await Promise.all([chooseMissingProject(restarted.state.pid, invalid), findMissing.click()]);
+  await expect(next.getByRole("alert")).toBeVisible();
+  await expect(findMissing).toBeEnabled();
+  expect(await readHistory()).toEqual(historyBefore);
+  expect((await invokeTauri<{project: {name: string}}>(next, "project_snapshot")).project.name).toBe("Первый");
+  await Promise.all([chooseMissingProject(restarted.state.pid, movedSecond), findMissing.click()]);
+  await expect(next.getByRole("button", { name: "Главная", exact: true })).toBeEnabled();
+  expect((await invokeTauri<{project: {name: string}}>(next, "project_snapshot")).project.name).toBe("Второй");
+  const afterHistory = await readHistory();
+  expect(afterHistory.some(item => item.path === second)).toBe(false);
+  expect(afterHistory.filter(item => item.path === movedSecond)).toHaveLength(1);
+  expect(afterHistory.some(item => item.path === first)).toBe(true);
+  expect(readFileSync(movedSecond)).toEqual(secondBytes);
+  await next.getByRole("button", { name: "Главная", exact: true }).click();
+  await expect(next.getByRole("button", { name: "Открыть Второй", exact: true })).toBeEnabled();
   await next.getByRole("button", { name: "Убрать из недавних: Второй" }).click();
-  expect(existsSync(second + ".backup")).toBe(true);
+  expect(readFileSync(movedSecond)).toEqual(secondBytes);
   expect(readFileSync(first)).toEqual(before);
   expect(readFileSync(media, "utf8")).toBe("immutable fixture");
 

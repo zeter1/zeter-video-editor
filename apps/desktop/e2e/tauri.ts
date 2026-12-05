@@ -107,6 +107,15 @@ export async function restartTauri(
   state: E2EState,
 ): Promise<{ browser: Browser; page: Page; state: E2EState }> {
   const previous = await cdpEndpoint(state.port);
+  // CDP can disappear while WebView2 child processes are still releasing
+  // the profile. Record the owned tree before terminating it, not just the port.
+  const owned = JSON.parse(execFileSync("powershell.exe", ["-NoProfile", "-Command",
+    `$all = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId); $ids = @(${state.pid}); do { $count = $ids.Count; $ids += @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object ProcessId) } while ($ids.Count -gt $count); ConvertTo-Json -InputObject @($ids) -Compress`],
+    { encoding: "utf8", windowsHide: true, timeout: 10000 }).trim()) as number[];
+  const isAlive = (pid: number) => {
+    try { process.kill(pid, 0); return true; }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+  };
   try {
     execFileSync("taskkill.exe", ["/PID", String(state.pid), "/T", "/F"], {
       stdio: "ignore",
@@ -118,8 +127,8 @@ export async function restartTauri(
   // Ensure the old CDP endpoint really stopped before reusing its profile and
   // port. A stale endpoint must never satisfy the restarted-process assertion.
   const shutdownDeadline = Date.now() + 10_000;
-  while (await cdpEndpoint(state.port)) {
-    if (Date.now() >= shutdownDeadline) throw new Error("Old Tauri CDP endpoint did not shut down");
+  while (owned.some(isAlive) || await cdpEndpoint(state.port)) {
+    if (Date.now() >= shutdownDeadline) throw new Error(`Old Tauri process tree or CDP endpoint did not shut down; alive=${owned.filter(isAlive).join(",")}`);
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   sharedConnection = null;
@@ -140,7 +149,7 @@ export async function restartTauri(
     diagnosticTail = (diagnosticTail + line + "\n").slice(-16000);
     appendFileSync(log, line + "\n", "utf8");
   };
-  record(`Restart from pid=${state.pid}; child=${child.pid}; port=${state.port}; previous=${previous}`);
+  record(`Restart from pid=${state.pid}; child=${child.pid}; port=${state.port}; previous=${previous}; old tree released=${owned.join(",")}`);
   child.stdout?.on("data", bytes => record("stdout: " + bytes.toString()));
   child.stderr?.on("data", bytes => record("stderr: " + bytes.toString()));
   child.on("error", error => record("spawn: " + error.message));

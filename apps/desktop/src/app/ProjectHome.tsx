@@ -10,6 +10,7 @@ interface Props {
   onCreate: (name: string) => void;
   onOpen: () => void;
   onOpenRecent: (path: string) => void;
+  onFindMissing: (path: string) => void;
   onRemove: (path: string) => void;
   storageWarning: boolean;
   nativeLibrary: boolean;
@@ -27,7 +28,7 @@ function duration(us: number): string {
     .map(value => String(value).padStart(2, "0")).join(":");
 }
 
-export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onRemove, storageWarning, nativeLibrary, onCreateInLibrary, activeProject, onResume, onSaveActive, onCloseActive, onRelocate }: Props) {
+export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onFindMissing, onRemove, storageWarning, nativeLibrary, onCreateInLibrary, activeProject, onResume, onSaveActive, onCloseActive, onRelocate }: Props) {
   const [name, setName] = useState("Новый проект");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<RecentSort>("recent");
@@ -102,7 +103,7 @@ export function ProjectHome({ records, busy, onCreate, onOpen, onOpenRecent, onR
                   {info?.status === "unavailable" && <small>Сведения о файле недоступны</small>}
                 </span>
               </button>
-              {missing && <button type="button" disabled={busy} onClick={onOpen} aria-label={"Найти файл: " + item.name}>Найти файл</button>}
+              {missing && <button type="button" disabled={busy} onClick={() => onFindMissing(item.path)} aria-label={"Найти файл: " + item.name}>Найти файл</button>}
               <button type="button" className="project-home-remove" disabled={busy} onClick={() => onRemove(item.path)}
                 aria-label={"Убрать из недавних: " + item.name} title="Убрать только запись из списка; файлы остаются на диске">Убрать из списка</button>
             </li>; })}

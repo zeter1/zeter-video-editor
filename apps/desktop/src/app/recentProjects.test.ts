@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readRecentProjects, rememberRecentProject, removeRecentProject, relocateRecentProjects, selectRecentProjects, type RecentProject } from "./recentProjects";
+import { readRecentProjects, rememberRecentProject, removeRecentProject, replaceMissingRecentProject, relocateRecentProjects, selectRecentProjects, type RecentProject } from "./recentProjects";
 
 const item = (name: string, openedAt: number): RecentProject => ({
   path: "C:\\Projects\\" + name + ".vcut", name, openedAt, durationUs: 1500000,
@@ -33,5 +33,11 @@ describe("recent project history", () => {
     expect(selectRecentProjects([a,b], "бЕТ", "recent")).toEqual([b]);
     expect(selectRecentProjects([a,b], "projects", "recent")).toEqual([b,a]);
     expect(selectRecentProjects([b,a], "", "name")).toEqual([a,b]);
+  });
+  it("replaces a validated missing path without duplicate Windows aliases or unrelated changes", () => {
+    const old = item("Old", 1), existing = item("New", 2), unrelated = item("Other", 3);
+    const replacement = {...existing, path: "c:/projects/new.vcut", openedAt: 4};
+    expect(replaceMissingRecentProject([old, existing, unrelated], "c:/projects/old.vcut", replacement)).toEqual([replacement, unrelated]);
+    expect(replaceMissingRecentProject([old, existing, unrelated], old.path, {...replacement, path: "invalid"})).toEqual([old, existing, unrelated]);
   });
 });

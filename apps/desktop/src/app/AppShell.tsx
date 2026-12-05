@@ -15,7 +15,7 @@ import { createEmptySequence, resolveSequence } from "./sequenceWorkspace";
 import { ProjectHome } from "./ProjectHome";
 import { UnsavedProjectDialog, type UnsavedChoice } from "./UnsavedProjectDialog";
 import { libraryError, projectLibrary, type LibraryLocation, type RelocateRequest, type Relocation } from "./projectLibraryClient";
-import { RECENT_PROJECTS_KEY, readRecentProjects, recentFromSnapshot, rememberRecentProject, removeRecentProject, relocateRecentProjects, type RecentProject } from "./recentProjects";
+import { RECENT_PROJECTS_KEY, readRecentProjects, recentFromSnapshot, rememberRecentProject, removeRecentProject, replaceMissingRecentProject, relocateRecentProjects, type RecentProject } from "./recentProjects";
 import "./projectHome.css";
 import { InspectorPanel } from "../components/InspectorPanel";
 import { ErrorDialog } from "../errors/ErrorDialog";
@@ -185,9 +185,13 @@ export function AppShell({
     setRecentHistory({ records, warning });
   }
 
-  async function recordRecent(path: string, snapshot: import("../generated/ipc").ProjectSnapshotDto): Promise<void> {
-    if (showProjectHome)
-      await updateRecentHistory(rememberRecentProject(recentHistoryRef.current, recentFromSnapshot(path, snapshot)));
+  async function recordRecent(path: string, snapshot: import("../generated/ipc").ProjectSnapshotDto, missingPath?: string): Promise<void> {
+    if (showProjectHome) {
+      const record = recentFromSnapshot(path, snapshot);
+      await updateRecentHistory(missingPath === undefined
+        ? rememberRecentProject(recentHistoryRef.current, record)
+        : replaceMissingRecentProject(recentHistoryRef.current, missingPath, record));
+    }
   }
 
   async function runHomeOperation(operation: () => Promise<void>): Promise<void> {
@@ -199,6 +203,7 @@ export function AppShell({
     finally { homeOperationRef.current = false; setHomeBusy(false); }
   }
   const [pendingOpenPath, setPendingOpenPath] = useState<string | null>(null);
+  const pendingMissingRecent = useRef<string | undefined>(undefined);
   const [openError, setOpenError] = useState<AppErrorDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [exportStarting, setExportStarting] = useState(false);
@@ -539,7 +544,7 @@ export function AppShell({
       setProjectPath(null);
       setSavedRevision(null);
       setHomeVisible(false);
-      setPendingOpenPath(null);
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined;
       setOpenError(null);
       setAiOpen(false);
       setShortSource(null);
@@ -568,7 +573,7 @@ export function AppShell({
       setProjectPath(path);
       setSavedRevision(snapshot.revision);
       setHomeVisible(false);
-      setPendingOpenPath(null);
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined;
       setOpenError(null);
       await recordRecent(path, snapshot);
     } catch (error) {
@@ -589,7 +594,7 @@ export function AppShell({
       setHomeVisible(false);
       transientStore.reset();
       setProjectPath(null);
-      setPendingOpenPath(null);
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined;
       setOpenError(null);
     } catch (error) {
       const message = appError(error)?.message ?? "Не удалось создать проект.";
@@ -597,27 +602,28 @@ export function AppShell({
     }
   }
 
-  async function handleOpen(recentPath?: string): Promise<void> {
+  async function handleOpen(recentPath?: string, missingPath?: string): Promise<void> {
     if (actions) { actions.openProject(); return; }
     try {
-      const path = recentPath ?? await openDialog({ title: "Открыть проект", multiple: false,
+      const path = recentPath ?? await openDialog({ title: missingPath ? "Найти перемещённый проект" : "Открыть проект", multiple: false,
         filters: [{ name: "Проект Zeter", extensions: ["vcut"] }] });
       if (!path || Array.isArray(path)) return;
       if (showProjectHome && !await allowProjectSwitch()) return;
       try {
         const snapshot = await client.projectOpen(path);
         projectStore.applySnapshot(snapshot);
-        await recordRecent(path, snapshot);
+        await recordRecent(path, snapshot, missingPath);
         setSavedRevision(snapshot.revision);
         setHomeVisible(false);
         transientStore.reset();
         setProjectPath(path);
-        setPendingOpenPath(null);
+        setPendingOpenPath(null); pendingMissingRecent.current = undefined;
         setOpenError(null);
       } catch (error) {
         const typed = appError(error);
         if (typed?.category === "Project" &&
             (typed.code === "missing_media" || typed.code === "media_identity_mismatch")) {
+          pendingMissingRecent.current = missingPath;
           setPendingOpenPath(path);
           setOpenError(typed);
         } else {
@@ -653,8 +659,8 @@ export function AppShell({
       // Relink changes the loaded project; it is not saved until explicit Save.
       setSavedRevision(null);
       setHomeVisible(false);
-      await recordRecent(pendingOpenPath, snapshot);
-      setPendingOpenPath(null);
+      await recordRecent(pendingOpenPath, snapshot, pendingMissingRecent.current);
+      setPendingOpenPath(null); pendingMissingRecent.current = undefined;
       setOpenError(null);
     } catch (error) {
       const typed = appError(error);
@@ -1117,6 +1123,7 @@ export function AppShell({
           onCreate={name => void runHomeOperation(() => handleNew(name))}
           onOpen={() => void runHomeOperation(() => handleOpen())}
           onOpenRecent={path => void runHomeOperation(() => handleOpen(path))}
+          onFindMissing={path => void runHomeOperation(() => handleOpen(undefined, path))}
           onRemove={path => void runHomeOperation(() => updateRecentHistory(removeRecentProject(recentHistoryRef.current, path)))}
           storageWarning={recentHistory.warning}
           nativeLibrary={isTauri()}
@@ -1129,7 +1136,7 @@ export function AppShell({
         {dirtyDecision !== null && <UnsavedProjectDialog name={dirtyDecision} onChoice={resolveDirtyChoice} />}
         {openError ? <ErrorDialog error={openError}
           onAction={action => void runHomeOperation(() => handleOpenRecoveryAction(action))}
-          onDismiss={() => { setOpenError(null); setPendingOpenPath(null); }} />
+          onDismiss={() => { setOpenError(null); setPendingOpenPath(null); pendingMissingRecent.current = undefined; }} />
           : (homeError ?? projectState.errorMessage) ? <div className="error-banner" role="alert">{homeError ?? projectState.errorMessage}</div> : null}
       </main>
     );
@@ -1368,7 +1375,7 @@ export function AppShell({
           onAction={(action) => void handleOpenRecoveryAction(action)}
           onDismiss={() => {
             setOpenError(null);
-            setPendingOpenPath(null);
+            setPendingOpenPath(null); pendingMissingRecent.current = undefined;
           }}
         />
       ) : projectState.errorMessage ? (

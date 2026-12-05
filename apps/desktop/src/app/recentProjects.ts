@@ -47,6 +47,15 @@ export function rememberRecentProject(records: readonly RecentProject[], value: 
   return valid ? [valid, ...records.filter(item => item.path !== valid.path)].slice(0, MAX_RECENTS) : [...records];
 }
 
+// Replace only after the selected project has been validated and opened.
+// A rejected history record must not remove the original entry.
+export function replaceMissingRecentProject(records: readonly RecentProject[], oldPath: string, value: RecentProject): RecentProject[] {
+  const valid = validRecord(value);
+  if (!valid) return [...records];
+  const key = (path: string) => path.replace(/\//g, "\\").toLowerCase();
+  return [valid, ...records.filter(item => key(item.path) !== key(oldPath) && key(item.path) !== key(valid.path))].slice(0, MAX_RECENTS);
+}
+
 export function removeRecentProject(records: readonly RecentProject[], path: string): RecentProject[] {
   return records.filter(item => item.path !== path);
 }

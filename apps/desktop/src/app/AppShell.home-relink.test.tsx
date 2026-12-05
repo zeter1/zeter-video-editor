@@ -1,0 +1,107 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppShell } from "./AppShell";
+import { projectLibrary } from "./projectLibraryClient";
+import { ipcClient } from "../ipc/client";
+import { createProjectStore } from "../state/projectStore";
+import { createTransientStore } from "../state/transientStore";
+
+const picker = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: picker, save: vi.fn() }));
+vi.mock("@tauri-apps/api/core", async importOriginal => ({
+  ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
+  isTauri: () => true,
+}));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
+}));
+
+const oldPath = "C:\\Projects\\Old.vcut";
+const newPath = "D:\\Moved\\New.vcut";
+const unrelated = { path: "C:\\Projects\\Other.vcut", name: "Other", openedAt: 1, durationUs: 0 };
+const oldRecord = { path: oldPath, name: "Old", openedAt: 2, durationUs: 0 };
+const snapshot = {
+  revision: 3,
+  project: { id: "moved-project", name: "Moved", settings: {
+    default_sequence_width: 1920, default_sequence_height: 1080, default_sequence_fps: 30,
+  }, media: [], sequences: [] },
+};
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  picker.mockReset();
+});
+
+describe("Home missing project recovery", () => {
+  async function setup() {
+    vi.spyOn(projectLibrary, "readState").mockImplementation(async key =>
+      key === "recent" ? JSON.stringify([oldRecord, unrelated]) : null);
+    vi.spyOn(projectLibrary, "inspect").mockResolvedValue([
+      { path: oldPath, status: "missing", sizeBytes: null, modifiedMs: null },
+    ]);
+    const write = vi.spyOn(projectLibrary, "writeState").mockResolvedValue(undefined);
+    vi.spyOn(ipcClient, "projectSnapshot").mockRejectedValue(new Error("No active project"));
+    const open = vi.spyOn(ipcClient, "projectOpen");
+    const store = createProjectStore();
+    render(<AppShell showProjectHome projectStore={store} transientStore={createTransientStore()} />);
+    const button = await screen.findByRole("button", { name: "Найти файл: Old" });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    return { button, open, write, store };
+  }
+
+  it("replaces only the missing history entry after a successful validated Open", async () => {
+    const { button, open, write, store } = await setup();
+    picker.mockResolvedValueOnce(newPath);
+    open.mockResolvedValueOnce(snapshot);
+    fireEvent.click(button);
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(open).toHaveBeenCalledWith(newPath);
+    const [key, json] = write.mock.calls[0];
+    expect(key).toBe("recent");
+    expect(JSON.parse(json)).toEqual([
+      { path: newPath, name: "Moved", openedAt: expect.any(Number), durationUs: 0 }, unrelated,
+    ]);
+    expect(store.getState().snapshot).toEqual(snapshot);
+  });
+
+  it("keeps the previous history entry on cancellation", async () => {
+    const { button, open, write } = await setup();
+    picker.mockResolvedValueOnce(null);
+    fireEvent.click(button);
+    await waitFor(() => expect(picker).toHaveBeenCalledOnce());
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    expect(open).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("keeps the previous history entry and active state on invalid replacement", async () => {
+    const { button, open, write, store } = await setup();
+    picker.mockResolvedValueOnce(newPath);
+    open.mockRejectedValueOnce(new Error("Invalid project"));
+    fireEvent.click(button);
+    await screen.findByRole("alert");
+    expect(open).toHaveBeenCalledWith(newPath);
+    expect(write).not.toHaveBeenCalled();
+    expect(store.getState().snapshot).toBeNull();
+    expect(screen.getByRole("button", { name: "Найти файл: Old" })).toBeTruthy();
+  });
+  it("defers history replacement until missing media recovery succeeds", async () => {
+    const { button, open, write, store } = await setup();
+    const mediaPath = "D:\\Moved\\clip.mp4";
+    picker.mockResolvedValueOnce(newPath).mockResolvedValueOnce(mediaPath);
+    open.mockRejectedValueOnce({ category: "Project", code: "missing_media",
+      message: "Missing media", retryable: true, technical_detail: "fixture",
+      component: "application", operation: "project_open", request_id: null, job_id: null });
+    const relink = vi.spyOn(ipcClient, "projectOpenWithRelink").mockResolvedValueOnce(snapshot);
+    fireEvent.click(button);
+    const action = await screen.findByRole("button", { name: "Relink media" });
+    expect(write).not.toHaveBeenCalled();
+    fireEvent.click(action);
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(relink).toHaveBeenCalledWith(newPath, mediaPath);
+    expect(JSON.parse(write.mock.calls[0][1])).toEqual([
+      { path: newPath, name: "Moved", openedAt: expect.any(Number), durationUs: 0 }, unrelated,
+    ]);
+    expect(store.getState().snapshot).toEqual(snapshot);
+  });
+});
