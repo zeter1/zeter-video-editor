@@ -17,6 +17,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../../..");
 const DESKTOP = path.join(REPO, "apps", "desktop");
 const TARGET = path.join(REPO, "target");
+// Keep test fixtures local even when Cargo uses a separate build directory.
+const BUILD_TARGET = process.env.CARGO_TARGET_DIR ? path.resolve(REPO, process.env.CARGO_TARGET_DIR) : TARGET;
 const E2E_ROOT = path.join(TARGET, "task19-e2e");
 // Keep the state pointer stable for tauri.ts/global-teardown, but use fresh
 // fixtures and WebView2 data per run. On some Windows setups fs.rmSync can
@@ -279,9 +281,9 @@ export default async function globalSetup(): Promise<void> {
   ]);
 
   const targetTriple = "x86_64-pc-windows-msvc";
-  const worker = path.join(TARGET, targetTriple, "debug", "zeter-ai-worker.exe");
+  const worker = path.join(BUILD_TARGET, targetTriple, "debug", "zeter-ai-worker.exe");
   const fixtureWorker = path.join(
-    TARGET,
+    BUILD_TARGET,
     targetTriple,
     "debug",
     "zeter-ai-fixture-worker.exe",
@@ -385,7 +387,7 @@ export default async function globalSetup(): Promise<void> {
     DESKTOP,
   );
 
-  const app = path.join(TARGET, targetTriple, "debug", "zeter-desktop-tauri.exe");
+  const app = path.join(BUILD_TARGET, targetTriple, "debug", "zeter-desktop-tauri.exe");
   if (!existsSync(app)) {
     throw new Error("Task 19 expected Tauri E2E debug binary was not produced");
   }
