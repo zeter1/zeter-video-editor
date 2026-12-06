@@ -15,9 +15,9 @@ html,
 body,
 #root {
   width: 100%;
-  min-width: 980px;
+  min-width: 0;
   height: 100%;
-  min-height: 680px;
+  min-height: 0;
   margin: 0;
 }
 
@@ -45,9 +45,10 @@ button {
 .app-shell {
   position: relative;
   display: grid;
-  grid-template-rows: 58px 44px minmax(0, 1fr) 34px;
-  width: 100vw;
-  height: 100vh;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(58px, auto) minmax(44px, auto) minmax(0, 1fr) 34px;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
 }
 
@@ -55,8 +56,10 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  padding: 0 16px;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--border);
   background: #0c1118;
 }
@@ -66,6 +69,7 @@ button {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 240px;
 }
 
 .brand-block > div {
@@ -77,6 +81,9 @@ button {
 .brand-block strong {
   font-size: 14px;
   letter-spacing: 0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-version {
@@ -88,6 +95,7 @@ button {
 
 .brand-mark {
   display: grid;
+  flex: none;
   width: 30px;
   height: 30px;
   place-items: center;
@@ -110,7 +118,7 @@ button {
   overflow: hidden;
   font-size: 11px;
   text-overflow: ellipsis;
-  white-space: normal;
+  white-space: nowrap;
 }
 
 .toolbar-actions,
@@ -130,9 +138,19 @@ button {
   cursor: pointer;
 }
 
+.toolbar-actions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 4px 6px;
+}
+
 .toolbar-actions button {
+  flex: none;
   min-height: 30px;
-  padding: 0 12px;
+  padding: 0 10px;
+  font-size: 13px;
+  white-space: nowrap;
 }
 
 .toolbar-actions button:hover:not(:disabled),
@@ -148,6 +166,7 @@ button {
 }
 
 .toolbar-divider {
+  flex: none;
   width: 1px;
   height: 22px;
   margin: 0 2px;
@@ -157,8 +176,10 @@ button {
 .sequence-switcher {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 5px 16px;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 4px 10px;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--border);
   background: #10151d;
 }
@@ -181,8 +202,10 @@ button {
 }
 
 .sequence-switcher select:first-of-type {
-  min-width: 170px;
+  flex: 0 1 240px;
+  min-width: 120px;
   max-width: 280px;
+  text-overflow: ellipsis;
 }
 
 .sequence-switcher button { cursor: pointer; }
@@ -190,8 +213,9 @@ button {
 
 .workspace-grid {
   display: grid;
-  grid-template-columns: 250px minmax(420px, 1fr) 280px;
-  grid-template-rows: minmax(280px, 1fr) minmax(220px, 37%);
+  grid-template-columns: clamp(220px, 17vw, 250px) minmax(0, 1fr) clamp(240px, 20vw, 280px);
+  grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+  min-width: 0;
   min-height: 0;
   background: #070a0f;
 }
@@ -204,11 +228,14 @@ button {
 }
 
 .left-panel {
-  grid-row: 1 / 3;
+  grid-column: 1;
+  grid-row: 1;
   border-right: 1px solid var(--border);
 }
 
 .preview-panel {
+  grid-column: 2;
+  grid-row: 1;
   display: grid;
   grid-template-rows: 38px minmax(0, 1fr) minmax(46px, auto);
   border-right: 1px solid var(--border);
@@ -216,12 +243,15 @@ button {
 }
 
 .inspector-panel {
+  grid-column: 3;
   grid-row: 1 / 3;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   border-left: 1px solid var(--border-soft);
 }
 
 .timeline-panel {
-  grid-column: 2;
+  grid-column: 1 / 3;
   grid-row: 2;
   display: grid;
   grid-template-rows: 38px minmax(0, 1fr);
@@ -261,14 +291,17 @@ button {
 
 .tool-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
-  padding: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px;
 }
 
 .tool-grid button {
-  min-height: 38px;
-  padding: 0 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
   text-align: left;
 }
 
@@ -311,6 +344,7 @@ button {
 }
 
 .media-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -963,13 +997,28 @@ button {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
 }
 
-@media (max-width: 1180px) {
+/* Use a second toolbar line before long project captions can crowd commands. */
+@media (max-width: 1320px) {
+  .top-toolbar { gap: 4px 10px; }
+  .brand-block { flex-basis: 100%; }
+  .toolbar-actions { width: 100%; }
+}
+
+@media (max-width: 1180px), (max-height: 760px) {
   .workspace-grid {
-    grid-template-columns: 220px minmax(400px, 1fr) 240px;
+    grid-template-rows: minmax(0, 1.1fr) minmax(0, 1fr);
   }
+  .preview-stage { padding: 12px; }
+  .inspector-fields, .inspector-empty { padding: 10px; }
+}
+
+.app-shell :is(.top-toolbar, .sequence-switcher, .tool-grid, .inspector-scroll) :is(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: -2px;
 }
 .inspector-scroll {
-  height: calc(100% - 38px);
+  min-height: 0;
+  min-width: 0;
   overflow: auto;
   scrollbar-color: #344258 #0b1017;
 }
@@ -991,6 +1040,7 @@ button {
 }
 
 .inspector-section {
+  min-width: 0;
   display: grid;
   gap: 7px;
   margin: 0 0 10px;
@@ -1175,7 +1225,7 @@ button {
 }
 
 .tool-grid button:disabled { cursor: not-allowed; opacity: .5; }
-.media-add { margin-left: auto; padding: 2px 8px; color: #e5edff; background: #263758; border: 1px solid #455875; border-radius: 5px; cursor: pointer; }
+.media-add { flex: none; margin-left: auto; padding: 2px 8px; color: #e5edff; background: #263758; border: 1px solid #455875; border-radius: 5px; cursor: pointer; }
 .media-add:hover { background: #38548b; }
 
 
@@ -1252,7 +1302,7 @@ button {
 
 /* AI editing tools remain in the scrollable media sidebar, not over the timeline. */
 .left-panel { display: flex; flex-direction: column; }
-.left-panel .media-list { flex: 1; min-height: 0; overflow-y: auto; }
+.left-panel .media-list { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; }
 .ai-workspace { padding: 8px 4px 24px; font-size: 12px; line-height: 1.5; }
 .ai-workspace h3 { margin: 4px 0 8px; color: #e9eef5; font-size: 13px; }
 .ai-capability-list { padding-left: 17px; margin: 10px 0 18px; color: #adbbce; }

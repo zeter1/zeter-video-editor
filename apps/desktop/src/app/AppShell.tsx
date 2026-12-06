@@ -1231,7 +1231,7 @@ export function AppShell({
 
       <div className="sequence-switcher" role="group" aria-label="Работа с последовательностями" inert={switchPending}>
         <label htmlFor="active-sequence">Последовательность</label>
-        <select id="active-sequence" aria-label="Последовательность"
+        <select id="active-sequence" aria-label="Последовательность" title={activeSequence?.name}
           value={activeSequence?.id ?? ""}
           disabled={!activeSequence || creatingSequence}
           onChange={(event) => transientStore.selectSequence(event.target.value)}>

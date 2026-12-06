@@ -44,7 +44,7 @@ export function TopToolbar({
         <span className="brand-mark" aria-hidden="true">Z</span>
         <div>
           <strong>Zeter Видеоредактор</strong>
-          <span className="project-caption">
+          <span className="project-caption" title={projectName ?? "Нет открытого проекта"}>
             {projectName ?? "Нет открытого проекта"}
             {revision !== null ? ` · r${revision}` : ""}
           </span>
