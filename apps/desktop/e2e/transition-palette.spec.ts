@@ -56,7 +56,31 @@ test("native Transition palette drag-to-clip, replace, remove, Undo/Redo, .vcut 
   const clipElement = page.getByTestId("clip-" + video.id);
   await clipElement.scrollIntoViewIfNeeded();
   async function dragPresetToClip(preset: Locator): Promise<void> {
-    const source = await preset.boundingBox();
+    // The adaptive workspace intentionally scrolls the media/tools panel.
+    // A DOM bounding box alone can point at a clipped preset. Scroll as a
+    // user would, then prove the actual mouse-down point hits that preset.
+    const scrollRegion = page.getByTestId("left-panel").locator(".media-list");
+    const scrollBox = await scrollRegion.boundingBox();
+    let source = await preset.boundingBox();
+    if (!scrollBox || !source) throw new Error("Native transition palette not laid out");
+    const sourceHit = () => preset.evaluate((node) => {
+      const r = node.getBoundingClientRect();
+      const p = node.closest(".media-list")!.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + 10, r.top + r.height / 2);
+      return r.top >= p.top - 1 && r.bottom <= p.bottom + 1 && !!hit && node.contains(hit);
+    });
+    const wasVisible = await sourceHit();
+    if (!wasVisible) {
+      await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + scrollBox.height / 2);
+      await page.mouse.wheel(0, source.y + source.height / 2 - (scrollBox.y + scrollBox.height / 2));
+      await expect.poll(sourceHit, { message: "real scrolling exposes the transition drag source" }).toBe(true);
+    }
+    console.log("[native transition source]", JSON.stringify({
+      wasVisible, scrollTop: await scrollRegion.evaluate(node => node.scrollTop),
+      sourceHit: await sourceHit(),
+    }));
+    expect(await sourceHit()).toBe(true);
+    source = await preset.boundingBox();
     const destination = await clipElement.boundingBox();
     if (!source || !destination) throw new Error("Real native drag source or clip not laid out");
     const fromX = source.x + 10; // empty left edge; do not accidentally select button label text

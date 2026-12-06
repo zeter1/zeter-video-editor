@@ -916,13 +916,6 @@ export function PreviewPlayer({
               hideGlyphs={accurateComposite && (!playing || liveCompositeVisible)}
               onDraggingChange={setDraggingTitle} />
           ) : null}
-          {pictureSelection.multipleVideos ? (
-            <span className="preview-composite-notice" role="status">
-              Для нескольких видеодорожек FFmpeg готовит точный составной кадр.
-              Пока фрагмент загружается, виден прямой предпросмотр. Звук и время
-              воспроизведения остаются у основного видеодекодера.
-            </span>
-          ) : null}
           {mediaError ? <span className="preview-media-error" role="alert">{mediaError}</span> : null}
           {selectedClip && selectedTrackId && selectedClip.id === visible?.clip.id ? (
             <OverlayHandles
@@ -1046,6 +1039,15 @@ export function PreviewPlayer({
         >⛶</button>
         <span className="quality-pill" data-testid="preview-quality">{quality === "Full" ? "Полное" : quality}</span>
         <span className="quality-pill" data-testid="preview-scale">{scale === "Fit" ? "Вписать" : scale}</span>
+        {pictureSelection.multipleVideos ? (
+          <span
+            className="preview-composite-notice"
+            role="status"
+            title="Для нескольких видеодорожек FFmpeg готовит точный составной кадр. Пока фрагмент загружается, виден прямой предпросмотр. Звук и время воспроизведения остаются у основного видеодекодера."
+          >
+            FFmpeg: составной кадр · при загрузке — прямой предпросмотр
+          </span>
+        ) : null}
       </div>
     </>
   );

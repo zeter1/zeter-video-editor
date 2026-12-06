@@ -105,7 +105,7 @@ export function InspectorPanel({
           </div>
         ) : (
           <div className="inspector-empty">
-            <strong>{project?.name ?? "Ничего не выбрано"}</strong>
+            <strong title={project?.name}>{project?.name ?? "Ничего не выбрано"}</strong>
             <p className="empty-copy">
               Выберите клип, текст, субтитры или дорожку для настройки.
             </p>

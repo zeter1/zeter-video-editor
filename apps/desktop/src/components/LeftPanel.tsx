@@ -57,7 +57,8 @@ export function LeftPanel({
           media.map((item) => (
             <div className="media-row" key={item.id}>
               <span className="media-dot" aria-hidden="true" />
-              <span className="media-name">
+              <span className="media-name"
+                title={item.project_relative_path ?? item.absolute_path.split(/[\\/]/).pop()}>
                 {item.project_relative_path ?? item.absolute_path.split(/[\\/]/).pop()}
               </span>
               <button type="button" className="media-add" title="На таймлайн" onClick={() => onAddToTimeline?.(item.id)}>+</button>
