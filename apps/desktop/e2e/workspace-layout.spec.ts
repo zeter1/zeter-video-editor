@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { connectTauri, invokeTauri } from "./tauri";
 import { captureProcessIdentity } from "./windows-processes";
@@ -8,8 +10,16 @@ import { inspectWorkspace } from "./workspace-layout";
 test("native workspace fits client and preserves editor state across window resize", async ({}, testInfo) => {
   test.setTimeout(120_000);
   const { page, state } = await connectTauri();
-  await invokeTauri(page, "project_open", { path: state.workflowProjectPath });
+  // Copy the generated fixture in its own directory, preserving relative media paths.
+  const fixture = JSON.parse(readFileSync(state.workflowProjectPath, "utf8"));
+  const longName = "ДлинноеНазваниеПроекта_LongProjectName_" + "0123456789".repeat(12);
+  fixture.project.name = longName;
+  const disposable = path.join(path.dirname(state.workflowProjectPath), "workspace-long-name.vcut");
+  writeFileSync(disposable, JSON.stringify(fixture, null, 2));
+  await invokeTauri(page, "project_open", { path: disposable });
   await page.reload();
+  const inspectorName = page.locator(".inspector-empty strong");
+  await expect(inspectorName).toHaveText(longName);
   const preview = page.getByRole("textbox", { name: "Таймкод предпросмотра", exact: true });
   const timeline = page.getByRole("textbox", { name: "Таймкод таймлайна", exact: true });
   await preview.fill("00:00:01:00");
@@ -41,6 +51,19 @@ test("native workspace fits client and preserves editor state across window resi
       }).toEqual([]);
       const metrics = await inspectWorkspace(page);
       await testInfo.attach("layout-" + width + "x" + height, { body: JSON.stringify(metrics), contentType: "application/json" });
+      const inspector = page.locator(".inspector-scroll");
+      const overflow = await inspector.evaluate(n => n.scrollWidth - n.clientWidth);
+      console.log("[long-name Inspector]", JSON.stringify({ width, height, overflow }));
+      if (overflow > 1) {
+        const offenders = await inspector.evaluate(n => {
+          const right = n.getBoundingClientRect().left + n.clientWidth;
+          return Array.from(n.querySelectorAll<HTMLElement>("*")).filter(e => e.getBoundingClientRect().right > right + 1)
+            .map(e => ({ tag: e.tagName, className: e.className, label: e.getAttribute("aria-label"), right: e.getBoundingClientRect().right, panelRight: right }));
+        });
+        console.log("[Inspector overflow descendants]", JSON.stringify(offenders));
+      }
+      expect(overflow, "Inspector content must fit horizontally with long project name and subtitles").toBeLessThanOrEqual(1);
+      await expect(inspectorName).toHaveAttribute("title", longName);
       await expect(preview).toHaveValue("00:00:01:00");
       await expect(timeline).toHaveValue("00:00:01:00");
       expect(await video!.evaluate(n => n === document.querySelector("video.preview-media"))).toBe(true);
@@ -53,6 +76,14 @@ test("native workspace fits client and preserves editor state across window resi
       await preview.press("Enter");
       await expect(timeline).toHaveValue("00:00:01:00");
     }
+    const end = page.getByRole("spinbutton", { name: "Конец субтитра 1, с" });
+    await end.click();
+    await expect(end).toBeFocused();
+    await end.press("Tab");
+    await expect(page.getByRole("textbox", { name: "Текст субтитра 1" })).toBeFocused();
+    const evidence = path.join(path.dirname(disposable), "minimum-inspector-with-subtitles.png");
+    await page.screenshot({ path: evidence });
+    await testInfo.attach("minimum-inspector-with-subtitles", { path: evidence, contentType: "image/png" });
     expect(await invokeTauri(page, "project_snapshot")).toEqual(before);
   } finally {
     resize(1440, 900);

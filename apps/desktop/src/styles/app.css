@@ -911,6 +911,9 @@ button {
   display: block;
   margin-bottom: 8px;
   font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inspector-empty p {
@@ -1138,7 +1141,13 @@ button {
   padding: 8px 0;
   border-bottom: 1px solid var(--border-color, #343b48);
 }
-.subtitle-row label { min-width: 0; font-size: 11px; }
+.subtitle-row label {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  font-size: 11px;
+}
 .subtitle-row input { box-sizing: border-box; min-width: 0; width: 100%; }
 .subtitle-row > input { grid-column: 2 / 4; }
 .subtitle-row > button:last-child { grid-column: 2 / 4; }
