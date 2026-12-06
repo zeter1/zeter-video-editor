@@ -711,7 +711,23 @@ test("native file pickers save and reopen a project beyond Windows MAX_PATH", as
   await expect.poll(async () => (await snapshot()).project.media.length).toBe(1);
   await expect.poll(async () => (await snapshot()).project.sequences[0].tracks.flatMap(track => track.clips).length).toBeGreaterThan(0);
   const imported = await snapshot();
-  await Promise.all([chooseNativeDialog(state.pid, "Сохранить проект", file), save.click()]);
+  // The native Edit readback alone does not establish the shell selection.
+  // Observe the actual response and backend request, without mocking either.
+  const saveSelection = page.waitForResponse(response =>
+    response.request().method() === "POST" &&
+    decodeURIComponent(new URL(response.url()).pathname) === "/plugin:dialog|save");
+  const saveReceipt = page.waitForResponse(response =>
+    response.request().method() === "POST" &&
+    new URL(response.url()).pathname === "/project_save");
+  const [selection, receipt] = await Promise.all([
+    saveSelection, saveReceipt, chooseNativeDialog(state.pid, "Сохранить проект", file), save.click(),
+  ]);
+  expect(selection.ok()).toBe(true);
+  const selected: unknown = await selection.json();
+  // Windows can return the same absolute drive path in verbatim form.
+  expect([file, "\\\\?\\" + file], "actual native Save dialog selection").toContain(selected);
+  expect(receipt.request().postDataJSON(), "actual Rust save destination").toEqual({ path: selected });
+  expect(receipt.ok()).toBe(true);
   await expect.poll(() => existsSync(file)).toBe(true);
   await expect.poll(() => readDoc(file)).toEqual(imported);
   await expect(home).toBeEnabled();
