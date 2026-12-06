@@ -32,6 +32,64 @@ const sequence: Sequence = {
 };
 
 describe("PreviewPlayer", () => {
+  it("edits the shared non-drop timecode, rejects invalid seeks and uses the ruler limit", () => {
+    const onSeek = vi.fn();
+    const onCommit = vi.fn();
+    const props = { sequence: { ...sequence, fps: 30_000 / 1_001 }, selectedClip: null,
+      selectedTrackId: null, onSeek, onCommit };
+    const { rerender } = render(<PreviewPlayer {...props} playheadTimeUs={1_001_000} />);
+    const input = screen.getByRole("textbox", { name: "Таймкод предпросмотра" }) as HTMLInputElement;
+    expect(input.value).toBe("00:00:01:00");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "12:00:00:00" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(onSeek).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "00:00:05:15" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(5_505_500);
+    rerender(<PreviewPlayer {...props} playheadTimeUs={5_505_500} />);
+    expect(input.value).toBe("00:00:05:15");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "00:00:08:00" } });
+    rerender(<PreviewPlayer {...props} playheadTimeUs={2_002_000} />);
+    expect(input.value).toBe("00:00:08:00");
+    fireEvent.blur(input);
+    expect(input.value).toBe("00:00:02:00");
+    expect(onSeek).toHaveBeenCalledTimes(1);
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+  it("retires the running clock and A/B loop on a confirmed external timecode seek", () => {
+    const timeline: Sequence = {
+      ...sequence,
+      tracks: [{ id: "titles", name: "Титры", kind: "Text", muted: false, locked: false, hidden: false,
+        clips: [{ id: "title", kind: "Text", timeline_start: 0, timeline_end: 9_000_000 }] as Sequence["tracks"][number]["clips"] }],
+    };
+    const onSeek = vi.fn();
+    const onCommit = vi.fn();
+    const onLoopExit = vi.fn();
+    const props = { sequence: timeline, selectedClip: null, selectedTrackId: null,
+      onSeek, onCommit, onLoopExit, loopRange: { start: 0, end: 4_000_000, requestId: 1 } };
+    const { rerender } = render(<PreviewPlayer {...props} playheadTimeUs={0} timecodeSeekSerial={0} />);
+    expect(screen.getByRole("button", { name: "Пауза" })).toBeTruthy();
+    onSeek.mockClear();
+    rerender(<PreviewPlayer {...props} playheadTimeUs={5_500_000} timecodeSeekSerial={1} />);
+    expect(screen.getByRole("button", { name: "Воспроизвести" })).toBeTruthy();
+    expect(onLoopExit).toHaveBeenCalledOnce();
+    expect(onSeek).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+    const input = screen.getByRole("textbox", { name: "Таймкод предпросмотра" }) as HTMLInputElement;
+    expect(input.value).toBe("00:00:05:15");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "00:00:06:00" } });
+    rerender(<PreviewPlayer {...props} loopRange={null} playheadTimeUs={5_500_000}
+      timecodeSeekSerial={1} timecodeDisabled />);
+    expect(input.disabled).toBe(true);
+    expect(input.value).toBe("00:00:05:15");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSeek).not.toHaveBeenCalled();
+  });
+
   it("navigates clip boundaries without editing and pauses playback", () => {
     const timeline: Sequence = {
       ...sequence,

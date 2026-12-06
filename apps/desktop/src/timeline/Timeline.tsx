@@ -28,14 +28,13 @@ import { seekByFrames } from "./frameSeek";
 import { MarkerLayer } from "./MarkerLayer";
 import { TimecodeInput } from "./TimecodeInput";
 import { formatTimecode } from "./timecode";
+import { RULER_STEP_US, sequenceContentEndUs, timelineEndUs, timelineSeekLimitUs } from "./seekBounds";
 import { contentPixelToTimeUs, timeUsToPixel } from "./timeScale";
 import { TrackView } from "./TrackView";
 import { SubtitleTimelineLane } from "./SubtitleTimelineLane";
 
 export const TIMELINE_PIXELS_PER_SECOND = 100;
 export const TIMELINE_TRACK_HEADER_WIDTH_PX = 132;
-const RULER_STEP_US = 5_000_000;
-const MIN_TIMELINE_DURATION_US = 30_000_000;
 
 type CreatableTrackKind = Extract<TrackKind, "Video" | "Audio">;
 
@@ -60,24 +59,6 @@ interface TimelineProps {
     result: CommandResultDto,
   ) => Promise<unknown>;
   requestIdFactory?: () => RequestId;
-}
-
-function sequenceContentEndUs(sequence: Sequence): number {
-  let end = 0;
-  for (const segment of sequence.subtitle_segments) end = Math.max(end, segment.end);
-  for (const marker of sequence.markers) {
-    end = Math.max(end, marker.time);
-  }
-  for (const track of sequence.tracks) {
-    for (const clip of track.clips) {
-      end = Math.max(end, clip.timeline_end);
-    }
-  }
-  return end;
-}
-
-function timelineEndUs(sequence: Sequence, playheadTimeUs: number): number {
-  return Math.max(MIN_TIMELINE_DURATION_US, sequenceContentEndUs(sequence), playheadTimeUs) + RULER_STEP_US;
 }
 
 // Markers can be unsorted and can share a timestamp. Navigate strictly across
@@ -216,7 +197,7 @@ export function Timeline({
   const nextMarkerTimeUs = adjacentMarkerTime(sequence.markers, transient.playheadTimeUs, 1);
   // Bound typed seeks to authored content + the existing ruler tail: an
   // arbitrarily large timecode must not create millions of ruler DOM ticks.
-  const seekLimitUs = Math.max(MIN_TIMELINE_DURATION_US, sequenceContentEndUs(sequence)) + RULER_STEP_US;
+  const seekLimitUs = timelineSeekLimitUs(sequence);
   const endUs = timelineEndUs(sequence, transient.playheadTimeUs);
   const contentWidth =
     TIMELINE_TRACK_HEADER_WIDTH_PX +
@@ -483,13 +464,14 @@ export function Timeline({
           disabled={transient.exportRangeStartUs === null && transient.exportRangeEndUs === null}
         >Сбросить диапазон</button>
         <TimecodeInput
-          key={sequence.id}
+          key={`${sequence.id}:${sequence.fps}`}
+          accessibleName="Таймкод таймлайна"
           fps={sequence.fps}
           timeUs={transient.playheadTimeUs}
           maxTimeUs={seekLimitUs}
           disabled={Boolean(transient.drag)}
           onSeek={(timeUs) => {
-            if (!transientStore.getState().drag) transientStore.setPlayheadTime(timeUs);
+            transientStore.seekTimecode(timeUs);
           }}
         />
         <label>

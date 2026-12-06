@@ -84,7 +84,7 @@ test("native lower video audio follows Play/mute/Pause without altering the proj
     // transport state, not a longer timeout or a synthetic audio assertion.
     const diagnostic = await page.evaluate(() => ({
       transport: document.querySelector(".play-button")?.getAttribute("aria-label"),
-      timecode: document.querySelector(".timecode")?.textContent,
+      timecode: (document.querySelector('[aria-label="Таймкод предпросмотра"]') as HTMLInputElement | null)?.value,
       videos: [...document.querySelectorAll("video")].map((video) => ({
         label: video.getAttribute("aria-label"), currentTime: video.currentTime,
         duration: video.duration, paused: video.paused, seeking: video.seeking,

@@ -29,6 +29,8 @@ export interface TransientUiState {
   drag: ClipDragState | null;
   timelineZoom: number;
   playheadTimeUs: number;
+  /** Distinguishes confirmed typed seeks (even to the current time) from playback ticks. */
+  timecodeSeekSerial: number;
   exportRangeStartUs: number | null;
   exportRangeEndUs: number | null;
   timelineScrollLeftPx: number;
@@ -45,6 +47,7 @@ const initialState = (): TransientUiState => ({
   drag: null,
   timelineZoom: 1,
   playheadTimeUs: 0,
+  timecodeSeekSerial: 0,
   exportRangeStartUs: null,
   exportRangeEndUs: null,
   timelineScrollLeftPx: 0,
@@ -133,6 +136,11 @@ export class TransientStore {
 
   setPlayheadTime(timeUs: number): void {
     this.patch({ playheadTimeUs: Math.max(0, Math.round(timeUs)) });
+  }
+
+  seekTimecode(timeUs: number): void {
+    if (this.state.drag || !Number.isSafeInteger(timeUs) || timeUs < 0) return;
+    this.patch({ playheadTimeUs: timeUs, timecodeSeekSerial: this.state.timecodeSeekSerial + 1 });
   }
 
   setExportRange(startUs: number | null, endUs: number | null): void {

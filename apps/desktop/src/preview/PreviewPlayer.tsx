@@ -1,5 +1,5 @@
 import { shouldRestartPreviewLoop, validPreviewLoopRange, type PreviewLoopRange } from "./shortLoop";
-import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Clip, MediaRef, ProjectId, ProjectRevision, Sequence, Track, TrackId } from "../generated/ipc";
 import type { EditCommit } from "../editing/commit";
@@ -10,6 +10,8 @@ import { previewPictureStyle, transitionProgress } from "./transitionPreview";
 import { PreviewAudioTracks, previewAudioVolume, synchronizeAudioClock } from "./PreviewAudioTracks";
 import { adjacentEditBoundaryUs, collectEditBoundariesUs } from "./editNavigation";
 import { previewMediaUrl } from "./previewMediaUrl";
+import { TimecodeInput } from "../timeline/TimecodeInput";
+import { timelineSeekLimitUs } from "../timeline/seekBounds";
 import {
   advanceGapTimeUs,
   isBenignMediaPlayRejection,
@@ -36,6 +38,9 @@ interface PreviewPlayerProps {
   selectedTrackId: TrackId | null;
   playheadTimeUs: number;
   onSeek: (timeUs: number) => void;
+  onTimecodeSeek?: (timeUs: number) => void;
+  timecodeSeekSerial?: number;
+  timecodeDisabled?: boolean;
   onCommit: EditCommit;
   onSelectTitle?: (clipId: string, trackId: string) => void;
 }
@@ -210,12 +215,17 @@ export function PreviewPlayer({
   selectedTrackId,
   playheadTimeUs,
   onSeek,
+  onTimecodeSeek,
+  timecodeSeekSerial = 0,
+  timecodeDisabled = false,
   onCommit,
   onSelectTitle,
 }: PreviewPlayerProps) {
   const [quality, setQuality] = useState<PreviewQuality>("Full");
   const [scale, setScale] = useState<PreviewScale>("Fit");
   const [playing, setPlaying] = useState(false);
+  const transportGenerationRef = useRef(0);
+  const lastTimecodeSeekRef = useRef(timecodeSeekSerial);
   const [liveCompositeVisible, setLiveCompositeVisible] = useState(false);
   const transitionFilterPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -292,6 +302,7 @@ export function PreviewPlayer({
   // Remember its source↔timeline mapping, not merely its media identity.
   const frameTimingKeyRef = useRef<string | null>(null);
   const playableEndUs = useMemo(() => sequencePlayableEndUs(sequence), [sequence]);
+  const timecodeLimitUs = useMemo(() => timelineSeekLimitUs(sequence), [sequence]);
   const editBoundariesUs = useMemo(() => collectEditBoundariesUs(sequence), [sequence.tracks]);
   const previousEditUs = adjacentEditBoundaryUs(editBoundariesUs, playheadTimeUs, -1);
   const nextEditUs = adjacentEditBoundaryUs(editBoundariesUs, playheadTimeUs, 1);
@@ -325,6 +336,24 @@ export function PreviewPlayer({
     loopRangeRef.current = null;
     loopExitRef.current?.();
   };
+  const pauseForTimecodeSeek = (): void => {
+    // Retire the existing clock even when the typed frame equals the playhead.
+    // The generation guard covers callbacks queued before effect cleanup.
+    transportGenerationRef.current += 1;
+    frameAnchorRef.current = null;
+    bufferedRecoveryRef.current = null;
+    pendingExternalFrameRef.current = true;
+    setPresentedVideoFrame(null);
+    setSyncedVideoKey(null);
+    exitShortLoop();
+    setPlaying(false);
+  };
+  useLayoutEffect(() => {
+    if (lastTimecodeSeekRef.current === timecodeSeekSerial) return;
+    lastTimecodeSeekRef.current = timecodeSeekSerial;
+    pauseForTimecodeSeek();
+  }, [timecodeSeekSerial]);
+
   const rewindShortLoop = (range: PreviewLoopRange): void => {
     // Invalidate old decoded frames and the independent audio clock before
     // publishing the seek. The project timeline state remains unchanged.
@@ -516,7 +545,9 @@ export function PreviewPlayer({
   // decoder currentTime, which can lead the picture during seeks/buffering.
   useEffect(() => {
     if (!playing || playableEndUs <= 0) return;
+    const generation = transportGenerationRef.current;
     const publish = (nextUs: number): boolean => {
+      if (generation !== transportGenerationRef.current) return true;
       if (shouldRestartPreviewLoop(loopRangeRef.current, nextUs, playableEndUs)) {
         rewindShortLoop(loopRangeRef.current!);
         return false;
@@ -540,7 +571,7 @@ export function PreviewPlayer({
       // A busy UI can miss the first frames before an anchor exists.
       let correctedPlayheadUs: number | null = null;
       const onPresentedFrame: VideoFrameRequestCallback = (_now, metadata) => {
-        if (cancelled) return;
+        if (cancelled || generation !== transportGenerationRef.current) return;
         if (video.current === current && !current.paused && !current.seeking &&
             current.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
           const anchor = frameAnchorRef.current;
@@ -642,6 +673,7 @@ export function PreviewPlayer({
     let frame = 0;
     let lastTimestamp: number | null = null;
     const tick = (timestamp: number): void => {
+      if (generation !== transportGenerationRef.current) return;
       const elapsedMs = lastTimestamp === null ? 0 : timestamp - lastTimestamp;
       lastTimestamp = timestamp;
       let nextUs: number;
@@ -970,7 +1002,22 @@ export function PreviewPlayer({
           disabled={nextEditUs === null}
           onClick={() => seekEditBoundary(nextEditUs)}
         >›|</button>
-        <span className="timecode">{(playheadTimeUs / 1_000_000).toFixed(3)} с</span>
+        <TimecodeInput
+          key={`${projectId ?? ""}:${sequence.id}:${sequence.fps}`}
+          accessibleName="Таймкод предпросмотра"
+          fps={sequence.fps}
+          timeUs={playheadTimeUs}
+          maxTimeUs={timecodeLimitUs}
+          disabled={timecodeDisabled}
+          onSeek={(timeUs) => {
+            if (onTimecodeSeek) onTimecodeSeek(timeUs);
+            else {
+              pauseForTimecodeSeek();
+              clockPositionRef.current = timeUs;
+              onSeekRef.current(timeUs);
+            }
+          }}
+        />
         {(["Full", "1/2", "1/4"] as const).map((value) => (
           <button
             type="button"

@@ -36,6 +36,23 @@ describe("non-drop-frame timeline timecode", () => {
 });
 
 describe("timecode safe seek bounds", () => {
+  it.each([24, 25, 30, 60, 23.976, 29.97, 59.94, 24_000 / 1_001, 30_000 / 1_001, 60_000 / 1_001])(
+    "round-trips frame counts at seconds, minutes and hours at %s fps",
+    (fps) => {
+      const nominal = Math.round(fps);
+      for (const frame of [0, nominal - 1, nominal, nominal * 60 - 1,
+        nominal * 60, nominal * 3600 - 1, nominal * 3600, nominal * 3600 + 1]) {
+        const us = Math.round(frame / fps * 1_000_000);
+        expect(parseTimecode(formatTimecode(us, fps), fps)).toBe(us);
+      }
+      const lastFrame = Math.round((nominal - 1) / fps * 1_000_000);
+      const nextSecond = Math.round(nominal / fps * 1_000_000);
+      expect(formatTimecode(lastFrame, fps)).toBe(`00:00:00:${nominal - 1}`);
+      expect(formatTimecode(nextSecond, fps)).toBe("00:00:01:00");
+      expect(formatTimecode(Math.round(1.75 / fps * 1_000_000), fps)).toBe("00:00:00:02");
+    },
+  );
+
   it("keeps 59.94 fps frame labels non-drop and round-trips", () => {
     const fps = 60_000 / 1_001;
     expect(formatTimecode(parseTimecode("00:00:05:59", fps)!, fps)).toBe("00:00:05:59");

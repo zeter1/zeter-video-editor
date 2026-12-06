@@ -1392,7 +1392,7 @@ export function AppShell({
           }
         />
         <PreviewPanel
-          key={`preview:${activeSequence?.id ?? "no-project"}`}
+          key={`preview:${project?.id ?? "no-project"}:${activeSequence?.id ?? "no-sequence"}`}
           sequence={activeSequence}
           loopRange={activeShortLoop}
           onLoopExit={() => setShortLoop(null)}
@@ -1403,6 +1403,9 @@ export function AppShell({
           selectedTrackId={selectedTrackId}
           playheadTimeUs={transient.playheadTimeUs}
           onSeek={(timeUs) => transientStore.setPlayheadTime(timeUs)}
+          onTimecodeSeek={(timeUs) => transientStore.seekTimecode(timeUs)}
+          timecodeSeekSerial={transient.timecodeSeekSerial}
+          timecodeDisabled={Boolean(transient.drag)}
           onSelectTitle={(clipId, trackId) => {
             transientStore.selectTrack(trackId);
             transientStore.selectClip(clipId);
@@ -1421,7 +1424,7 @@ export function AppShell({
           onCommit={handleEditCommand}
         />
         <TimelinePanel
-          key={`timeline:${activeSequence?.id ?? "no-project"}`}
+          key={`timeline:${project?.id ?? "no-project"}:${activeSequence?.id ?? "no-sequence"}`}
           sequence={activeSequence}
           projectStore={projectStore}
           transientStore={transientStore}

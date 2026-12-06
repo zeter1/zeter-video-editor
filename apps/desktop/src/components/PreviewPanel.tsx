@@ -14,6 +14,9 @@ interface PreviewPanelProps {
   selectedTrackId: TrackId | null;
   playheadTimeUs: number;
   onSeek: (timeUs: number) => void;
+  onTimecodeSeek?: (timeUs: number) => void;
+  timecodeSeekSerial?: number;
+  timecodeDisabled?: boolean;
   onCommit: EditCommit;
   onSelectTitle?: (clipId: string, trackId: string) => void;
 }
@@ -29,6 +32,9 @@ export function PreviewPanel({
   selectedTrackId,
   playheadTimeUs,
   onSeek,
+  onTimecodeSeek,
+  timecodeSeekSerial,
+  timecodeDisabled,
   onCommit,
   onSelectTitle,
 }: PreviewPanelProps) {
@@ -60,6 +66,9 @@ export function PreviewPanel({
           selectedTrackId={selectedTrackId}
           playheadTimeUs={playheadTimeUs}
           onSeek={onSeek}
+          onTimecodeSeek={onTimecodeSeek}
+          timecodeSeekSerial={timecodeSeekSerial}
+          timecodeDisabled={timecodeDisabled}
           onCommit={onCommit}
           onSelectTitle={onSelectTitle}
         />

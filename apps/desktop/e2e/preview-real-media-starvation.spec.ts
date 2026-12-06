@@ -193,7 +193,7 @@ test("real delayed media bytes recover 2x compositor and independent WAV", async
     expect(summary.maxUs, "sustained A/V drift maximum").toBeLessThan(350_000);
 
     await page.getByRole("button", { name: "Остановить и вернуться к началу", exact: true }).click();
-    await expect(page.locator(".preview-controls .timecode")).toHaveText("0.000 с");
+    await expect(page.getByRole("slider", { name: "Timeline playhead" })).toHaveAttribute("aria-valuenow", "0");
     await expect.poll(() => audio.evaluate((node) => (node as HTMLAudioElement).paused)).toBe(true);
     expect(await invokeTauri<unknown>(page, "project_snapshot")).toEqual(before);
   } finally {

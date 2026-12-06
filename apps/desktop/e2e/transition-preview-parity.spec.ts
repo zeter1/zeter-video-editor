@@ -36,7 +36,7 @@ test("ZVE-019 native four-transition Preview/FFmpeg pixels, playback, Undo/Redo 
   await page.reload();
   const baseline = await invokeTauri<Snapshot>(page, "project_snapshot");
   const expectedSource = baseline.project;
-  const timecode = page.getByRole("textbox", { name: "Таймкод" });
+  const timecode = page.getByRole("textbox", { name: "Таймкод таймлайна" });
   const composite = page.locator("video.preview-ffmpeg-composite");
   const picture = page.locator("video.preview-media:not(.preview-ffmpeg-composite)");
   const ffmpeg = path.join(state.runtimeDir, "ffmpeg.exe");

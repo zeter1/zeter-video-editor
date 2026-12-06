@@ -230,12 +230,12 @@ test("2x compositor frame stays aligned with independent WAV after forward/backw
   // stopped transport must be followed by Play, just like real user input.
   // An unexpected pause *before* EOF still fails the test.
   const beforeBackward = await page.evaluate(() => ({
-    timecode: document.querySelector(".preview-controls .timecode")?.textContent,
+    timecode: document.querySelector('[aria-label="Timeline playhead"]')?.getAttribute("aria-valuenow"),
     transport: document.querySelector(".preview-controls .play-button")?.getAttribute("aria-label"),
     sourceTime: document.querySelector<HTMLVideoElement>("video.preview-media")?.currentTime ?? null,
   }));
   const endedBeforeBackward = beforeBackward.transport === "Воспроизвести" &&
-    beforeBackward.timecode === "3.000 с";
+    beforeBackward.timecode === "3000000";
   expect(beforeBackward.transport === "Пауза" || endedBeforeBackward,
     "2x transport must not stop unexpectedly before the natural 3s EOF").toBe(true);
   const backwardRequestedAtMs = Date.now();
@@ -257,7 +257,7 @@ test("2x compositor frame stays aligned with independent WAV after forward/backw
   await expect.poll(async () =>
     (await page.getByRole("button", { name: "Воспроизвести", exact: true }).count()) > 0,
   { timeout: 7_000, intervals: [100, 200, 400] }).toBe(true);
-  await expect(page.locator(".preview-controls .timecode")).toHaveText("3.000 с");
+  await expect(page.getByRole("slider", { name: "Timeline playhead" })).toHaveAttribute("aria-valuenow", "3000000");
   const restartRequestedAtMs = Date.now();
   await scrub(0.45);
   await page.getByRole("button", { name: "Воспроизвести", exact: true }).click();
@@ -274,7 +274,7 @@ test("2x compositor frame stays aligned with independent WAV after forward/backw
       await expect.poll(async () =>
         (await page.getByRole("button", { name: "Воспроизвести", exact: true }).count()) > 0,
       { timeout: 7_000, intervals: [100, 200, 400] }).toBe(true);
-      await expect(page.locator(".preview-controls .timecode")).toHaveText("3.000 с");
+      await expect(page.getByRole("slider", { name: "Timeline playhead" })).toHaveAttribute("aria-valuenow", "3000000");
     }
     // The real 2x fixture is only 3s long. A six-frame sample gate plus slow
     // hosted-runner CDP round-trips can legitimately reach natural EOF before
@@ -283,12 +283,12 @@ test("2x compositor frame stays aligned with independent WAV after forward/backw
     // with the user's real Play action, but ONLY after verified natural EOF.
     // Any unexpected stop before EOF remains an E2E failure.
     const beforeSignal = await page.evaluate(() => ({
-      timecode: document.querySelector(".preview-controls .timecode")?.textContent,
+      timecode: document.querySelector('[aria-label="Timeline playhead"]')?.getAttribute("aria-valuenow"),
       transport: document.querySelector(".preview-controls .play-button")?.getAttribute("aria-label"),
       sourceTime: document.querySelector<HTMLVideoElement>("video.preview-media")?.currentTime ?? null,
     }));
     const endedBeforeSignal = beforeSignal.transport === "Воспроизвести" &&
-      beforeSignal.timecode === "3.000 с";
+      beforeSignal.timecode === "3000000";
     expect(beforeSignal.transport === "Пауза" || endedBeforeSignal,
       "2x transport must not stop unexpectedly before a synthetic buffer signal").toBe(true);
 
@@ -310,7 +310,7 @@ test("2x compositor frame stays aligned with independent WAV after forward/backw
   }
 
   await page.getByRole("button", { name: "Остановить и вернуться к началу", exact: true }).click();
-  await expect(page.locator(".preview-controls .timecode")).toHaveText("0.000 с");
+  await expect(page.getByRole("slider", { name: "Timeline playhead" })).toHaveAttribute("aria-valuenow", "0");
   await expect.poll(() => audio.evaluate((node) => (node as HTMLAudioElement).paused)).toBe(true);
   expect(await invokeTauri<unknown>(page, "project_snapshot")).toEqual(before);
 });

@@ -33,7 +33,7 @@ test("native Ctrl+C/Ctrl+V freezes a clip, pastes at playhead, preserves undo/sa
   expect((await invokeTauri<Snapshot>(page, "project_snapshot")).revision).toBe(initial.revision);
 
   // Real timecode UI controls the destination playhead (no synthetic state).
-  const timecode = page.getByRole("textbox", { name: "Таймкод" });
+  const timecode = page.getByRole("textbox", { name: "Таймкод таймлайна" });
   await timecode.fill("00:00:12:00");
   await timecode.press("Enter");
   await expect(page.getByRole("slider", { name: "Timeline playhead" }))

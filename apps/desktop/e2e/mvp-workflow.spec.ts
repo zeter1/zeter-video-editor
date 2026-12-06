@@ -199,7 +199,7 @@ test("runs the real MVP import edit save and reopen workflow in Tauri", async ()
   // Keyboard zoom is timeline-only. The playhead must not move.
   const zoomInput = page.getByRole("slider", { name: "Масштаб таймлайна" });
   await expect(zoomInput).toHaveValue("1");
-  const zoomTimecode = page.getByRole("textbox", { name: "Таймкод" });
+  const zoomTimecode = page.getByRole("textbox", { name: "Таймкод таймлайна" });
   await zoomTimecode.fill("00:00:03:00");
   await zoomTimecode.press("Enter");
   const zoomPlayhead = page.getByRole("slider", { name: "Timeline playhead" });
@@ -372,7 +372,7 @@ test("runs the real MVP import edit save and reopen workflow in Tauri", async ()
     rulerBox.y + rulerBox.height / 2,
   );
   await expect(playhead).toHaveAttribute("aria-valuenow", "2000000");
-  const timecode = page.getByRole("textbox", { name: "Таймкод" });
+  const timecode = page.getByRole("textbox", { name: "Таймкод таймлайна" });
   await expect(timecode).toHaveValue("00:00:02:00");
   // A transient frame seek must not change the Rust project revision.
   await timecode.fill("00:00:03:15");
@@ -1437,7 +1437,7 @@ test("plays real video through an audio-backed gap and still into the next video
   // the Rust project/revision. Replay starts at the first source in-point.
   await page.getByRole("button", { name: "Остановить и вернуться к началу", exact: true }).click();
   await expect(page.getByRole("button", { name: "Воспроизвести", exact: true })).toBeVisible();
-  await expect(page.locator(".preview-controls .timecode")).toHaveText("0.000 с");
+  await expect(page.getByRole("slider", { name: "Timeline playhead" })).toHaveAttribute("aria-valuenow", "0");
   await expect(page.locator("video.preview-media")).toHaveCount(1);
   expect(await invokeTauri<Snapshot>(page, "project_snapshot")).toEqual(before);
   await page.getByRole("button", { name: "Воспроизвести", exact: true }).click();
