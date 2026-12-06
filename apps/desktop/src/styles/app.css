@@ -383,13 +383,18 @@ button {
   background: #25345b;
 }
 
-.timecode {
+.preview-controls .timeline-timecode-entry {
   flex: none;
-  white-space: nowrap;
-  margin-left: 8px;
   color: #cbd3df;
-  font-variant-numeric: tabular-nums;
   font-size: 11px;
+}
+
+.preview-controls .timeline-timecode-error {
+  top: auto;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 220px;
 }
 
 .quality-pill {
@@ -400,7 +405,7 @@ button {
 
 .timeline-editor {
   display: grid;
-  grid-template-rows: 34px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
   background: #080c12;
@@ -409,9 +414,12 @@ button {
 .timeline-inline-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   min-width: 0;
-  padding: 0 10px;
+  min-height: 34px;
+  box-sizing: border-box;
+  padding: 4px 10px;
   border-bottom: 1px solid var(--border-soft);
   background: #0b1017;
   color: #8f9bad;
@@ -420,6 +428,7 @@ button {
 
 .timeline-timecode-entry {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 5px;
   position: relative;
@@ -432,14 +441,21 @@ button {
 
 .timeline-timecode-entry input {
   box-sizing: border-box;
-  width: 103px;
+  width: 12.5ch;
+  min-width: 104px;
   padding: 4px 5px;
   border: 1px solid #394759;
   border-radius: 4px;
   background: #141d29;
   color: #e1e8f2;
   font-size: 11px;
+  font-family: Consolas, "Cascadia Mono", monospace;
   font-variant-numeric: tabular-nums;
+}
+
+.timeline-timecode-entry input:focus-visible {
+  outline: 2px solid #6f9be8;
+  outline-offset: 1px;
 }
 
 .timeline-timecode-entry input[aria-invalid="true"] {
@@ -452,7 +468,8 @@ button {
   top: 100%;
   left: 0;
   padding: 6px 8px;
-  width: 220px;
+  width: 100%;
+  box-sizing: border-box;
   border: 1px solid #8d4444;
   border-radius: 4px;
   background: #241319;
@@ -471,12 +488,16 @@ button {
 }
 
 .timeline-inline-toolbar button {
+  flex: none;
   min-height: 23px;
-  padding: 0 8px;
+  padding: 0 6px;
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .timeline-inline-toolbar label {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 7px;
   margin-left: auto;

@@ -117,13 +117,14 @@ describe("Timeline", () => {
         reconcileCommandResult={vi.fn()}
       />,
     );
-    const input = screen.getByRole("textbox", { name: "Таймкод" }) as HTMLInputElement;
+    const input = screen.getByRole("textbox", { name: "Таймкод таймлайна" }) as HTMLInputElement;
     expect(input.value).toBe("00:00:00:00");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "00:00:05:15" } });
     expect(transientStore.getState().playheadTimeUs).toBe(0);
     fireEvent.keyDown(input, { key: "Enter" });
     expect(transientStore.getState().playheadTimeUs).toBe(5_500_000);
+    expect(transientStore.getState().timecodeSeekSerial).toBe(1);
     expect(input.value).toBe("00:00:05:15");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "12:00:00:00" } });

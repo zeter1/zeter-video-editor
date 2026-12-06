@@ -126,7 +126,7 @@ test("native paused composite matches FFmpeg export and retires after seek", asy
     const wholeSeconds = Math.floor(frameIndex / sequence.fps);
     const frame = frameIndex % sequence.fps;
     const timecode = `00:00:${String(wholeSeconds).padStart(2, "0")}:${String(frame).padStart(2, "0")}`;
-    const entry = page.getByRole("textbox", { name: "Таймкод" });
+    const entry = page.getByRole("textbox", { name: "Таймкод таймлайна" });
     await entry.fill(timecode);
     await entry.press("Enter");
     const ruler = page.getByRole("slider", { name: "Timeline playhead" });
@@ -239,7 +239,7 @@ test("native paused composite matches FFmpeg export and retires after seek", asy
             visibility: node.style.visibility,
             frames: node.getVideoPlaybackQuality?.().totalVideoFrames ?? null,
           } : null,
-          timecode: document.querySelector(".timecode")?.textContent ?? null,
+          timecode: (document.querySelector('[aria-label="Таймкод предпросмотра"]') as HTMLInputElement | null)?.value ?? null,
           nativeFrames: (window as Window & { __previewFrames?: unknown[] }).__previewFrames?.slice(-25) ?? [],
         };
       })));
@@ -271,7 +271,7 @@ test("native paused composite matches FFmpeg export and retires after seek", asy
       };
     }));
     console.log("[WebView2 seam diagnostics]", await page.evaluate(() => ({
-        displayedTime: document.querySelector(".timecode")?.textContent ?? null,
+        displayedTime: (document.querySelector('[aria-label="Таймкод предпросмотра"]') as HTMLInputElement | null)?.value ?? null,
         noticeCount: document.querySelectorAll(".preview-composite-notice").length,
         directVideoCount: document.querySelectorAll("video.preview-media:not(.preview-ffmpeg-composite)").length,
         compositeVideoCount: document.querySelectorAll("video.preview-ffmpeg-composite").length,

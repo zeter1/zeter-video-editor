@@ -28,7 +28,7 @@ test("native WebView2 subtitle timeline: select, keyboard/pointer trims, Undo/Re
   await expect(page.getByTestId("subtitle-timeline-lane")).toBeVisible();
 
   await page.getByRole("button", { name: "Субтитры", exact: true }).click();
-  const timecode = page.getByRole("textbox", { name: "Таймкод" });
+  const timecode = page.getByRole("textbox", { name: "Таймкод таймлайна" });
   await timecode.fill("00:00:01:00");
   await timecode.press("Enter");
   await page.getByRole("button", { name: "Добавить субтитр" }).click();

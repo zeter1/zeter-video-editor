@@ -244,7 +244,7 @@ test("actual mid-play 206 byte starvation recovers compositor and independent WA
     expect(summary.maxUs, "sustained A/V drift maximum").toBeLessThan(350_000);
 
     await page.getByRole("button", { name: "Остановить и вернуться к началу", exact: true }).click();
-    await expect(page.locator(".preview-controls .timecode")).toHaveText("0.000 с");
+    await expect(page.getByRole("slider", { name: "Timeline playhead" })).toHaveAttribute("aria-valuenow", "0");
     await expect.poll(() => audio.evaluate((node) => (node as HTMLAudioElement).paused)).toBe(true);
     expect(await invokeTauri<unknown>(page, "project_snapshot")).toEqual(before);
   } finally {
@@ -307,14 +307,14 @@ test("native preview resumes when the first compositor callback is delayed", asy
   await expect.poll(async () => page.evaluate(() => {
     const v = document.querySelector("video.preview-media") as HTMLVideoElement | null;
     const a = document.querySelector("audio[data-testid^='preview-audio-']") as HTMLAudioElement | null;
-    const timecode = document.querySelector(".preview-controls .timecode")?.textContent ?? "";
+    const timecode = document.querySelector('[aria-label="Timeline playhead"]')?.getAttribute("aria-valuenow") ?? "";
     return Boolean(v && a && !v.paused && !v.seeking && !a.paused && !a.seeking &&
-      Number.parseFloat(timecode) >= 0.4 && a.currentTime >= 0.25 &&
+      Number.parseFloat(timecode) >= 400_000 && a.currentTime >= 0.25 &&
       Math.abs(v.currentTime / 2 - a.currentTime) < 0.35);
   }), { timeout: 5_000, intervals: [50, 100, 150],
     message: "native timeline and independent WAV must advance after UI startup load" }).toBe(true);
   await page.getByRole("button", { name: "Остановить и вернуться к началу", exact: true }).click();
-  await expect(page.locator(".preview-controls .timecode")).toHaveText("0.000 с");
+  await expect(page.getByRole("slider", { name: "Timeline playhead" })).toHaveAttribute("aria-valuenow", "0");
   await expect.poll(() => audio.evaluate((node) => (node as HTMLAudioElement).paused)).toBe(true);
   expect(await invokeTauri<unknown>(page, "project_snapshot")).toEqual(before);
 });

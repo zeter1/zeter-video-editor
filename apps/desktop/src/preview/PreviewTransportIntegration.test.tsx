@@ -82,6 +82,24 @@ describe("PreviewPlayer continuous transport", () => {
     vi.restoreAllMocks();
   });
 
+  it("retires an already queued transport callback after an external timecode seek", () => {
+    const onSeek = vi.fn();
+    const sequence = withImageClip(1_000_000, 4_000_000);
+    const props = { sequence, media: [], selectedClip: null, selectedTrackId: null,
+      onSeek, onCommit: vi.fn() };
+    const { rerender } = render(<PreviewPlayer {...props} playheadTimeUs={0} timecodeSeekSerial={0} />);
+    fireEvent.click(screen.getByRole("button", { name: "Воспроизвести" }));
+    flushFrame(1000);
+    const stale = [...pending.values()][0];
+    expect(stale).toBeDefined();
+    rerender(<PreviewPlayer {...props} playheadTimeUs={2_500_000} timecodeSeekSerial={1} />);
+    onSeek.mockClear();
+    act(() => stale(1250));
+    expect(onSeek).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Воспроизвести" })).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Таймкод предпросмотра" }) as HTMLInputElement).value).toBe("00:00:02:15");
+  });
+
   it("starts playback from an empty gap before an image clip, without editing the project", () => {
     const onSeek = vi.fn();
     const onCommit = vi.fn();

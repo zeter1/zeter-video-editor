@@ -134,7 +134,7 @@ test("two moving video tracks use muted FFmpeg picture with master-clock sync an
     return job.state;
   }, { timeout: 90_000 }).toBe("Completed");
 
-  const timecode = page.getByRole("textbox", { name: "Таймкод" });
+  const timecode = page.getByRole("textbox", { name: "Таймкод таймлайна" });
   await timecode.fill("00:00:00:12");
   await timecode.press("Enter");
   const composite = page.getByLabel("Точный FFmpeg кадр");

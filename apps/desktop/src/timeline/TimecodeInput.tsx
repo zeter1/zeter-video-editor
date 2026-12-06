@@ -8,20 +8,29 @@ interface TimecodeInputProps {
   onSeek: (timeUs: number) => void;
   maxTimeUs: number;
   disabled?: boolean;
+  accessibleName?: string;
 }
 
 /** Enter commits a frame-accurate seek; Escape or blur abandons draft edits. */
-export function TimecodeInput({ fps, timeUs, onSeek, maxTimeUs, disabled = false }: TimecodeInputProps) {
+export function TimecodeInput({ fps, timeUs, onSeek, maxTimeUs, disabled = false, accessibleName = "Таймкод" }: TimecodeInputProps) {
   const inputId = useId();
   const [draft, setDraft] = useState(() => formatTimecode(timeUs, fps));
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
 
+  // Derive the idle value directly. A passive effect that copies the live
+  // clock into draft can run between focus/select and the first input event,
+  // replacing the DOM value and collapsing its selection during playback.
+  const value = editing && !disabled ? draft : formatTimecode(timeUs, fps);
   useEffect(() => {
-    if (!editing) setDraft(formatTimecode(timeUs, fps));
-  }, [editing, fps, timeUs]);
+    if (disabled) {
+      setEditing(false);
+      setInvalid(false);
+    }
+  }, [disabled]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+    if (disabled || event.nativeEvent.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       setInvalid(false);
@@ -49,19 +58,21 @@ export function TimecodeInput({ fps, timeUs, onSeek, maxTimeUs, disabled = false
         id={inputId}
         type="text"
         disabled={disabled}
-        aria-label="Таймкод"
+        aria-label={accessibleName}
         aria-invalid={invalid}
         aria-describedby={invalid ? `${inputId}-error` : undefined}
-        title="ЧЧ:ММ:СС:КК — нумерация без пропуска кадров"
+        title="ЧЧ:ММ:СС:КК — без пропуска кадров. Enter: перейти, Esc: отменить"
         autoComplete="off"
         spellCheck={false}
-        value={draft}
+        value={value}
         onFocus={(event) => {
+          setDraft(event.currentTarget.value);
           setEditing(true);
           setInvalid(false);
           event.currentTarget.select();
         }}
         onChange={(event) => {
+          setEditing(true);
           setDraft(event.currentTarget.value);
           setInvalid(false);
         }}
@@ -73,7 +84,7 @@ export function TimecodeInput({ fps, timeUs, onSeek, maxTimeUs, disabled = false
       />
       {invalid ? (
         <span id={`${inputId}-error`} className="timeline-timecode-error" role="alert">
-          ЧЧ:ММ:СС:КК; номер кадра меньше FPS, время в пределах шкалы
+          ЧЧ:ММ:СС:КК; номер кадра меньше {Math.round(fps)}, время в пределах шкалы
         </span>
       ) : null}
     </div>

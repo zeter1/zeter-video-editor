@@ -4,6 +4,28 @@ import { createProjectStore } from "./projectStore";
 import { createTransientStore } from "./transientStore";
 
 describe("transientStore", () => {
+  it("distinguishes confirmed typed seeks from playback and rejects seeks while dragging", () => {
+    const store = createTransientStore();
+    store.setPlayheadTime(1_000_000);
+    expect(store.getState().timecodeSeekSerial).toBe(0);
+    store.seekTimecode(1_000_000);
+    expect(store.getState().timecodeSeekSerial).toBe(1);
+    store.seekTimecode(5_500_000);
+    expect(store.getState().playheadTimeUs).toBe(5_500_000);
+    expect(store.getState().timecodeSeekSerial).toBe(2);
+    store.beginClipDrag("clip", 0);
+    store.seekTimecode(0);
+    expect(store.getState().playheadTimeUs).toBe(5_500_000);
+    expect(store.getState().timecodeSeekSerial).toBe(2);
+    store.endClipDrag();
+    store.seekTimecode(Number.NaN);
+    store.seekTimecode(-1);
+    expect(store.getState().timecodeSeekSerial).toBe(2);
+    store.selectSequence("other");
+    expect(store.getState().playheadTimeUs).toBe(0);
+    expect(store.getState().timecodeSeekSerial).toBe(0);
+  });
+
   it("keeps selection and drag state separate from the committed project revision", () => {
     const projectStore = createProjectStore();
     projectStore.applySnapshot({

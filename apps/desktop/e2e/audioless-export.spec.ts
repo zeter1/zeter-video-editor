@@ -141,7 +141,7 @@ test("audio-less upper H.264 exports and previews with real video audio and inde
   const mean = Number(analyzed.stderr.match(/mean_volume:\s*(-?\d+(?:\.\d+)?) dB/)?.[1]);
   expect(Number.isFinite(mean)).toBe(true);
   expect(mean, "440 Hz video and 880 Hz independent WAV remain audible").toBeGreaterThan(-40);
-  const timecode = page.getByRole("textbox", { name: "Таймкод" });
+  const timecode = page.getByRole("textbox", { name: "Таймкод таймлайна" });
   await timecode.fill("00:00:00:12");
   await timecode.press("Enter");
   await expect(page.getByLabel("Точный FFmpeg кадр")).toBeVisible({ timeout: 90_000 });
