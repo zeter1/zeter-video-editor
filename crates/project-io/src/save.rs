@@ -117,6 +117,11 @@ fn unique_temp_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
+        // Bound the component, leaving room for the staging suffix even
+        // at maximum PID/counter widths. UTF-8 bytes conservatively bound
+        // both UTF-16 code units on Windows and bytes on Unix. A long
+        // destination name cannot equal this short fallback staging name.
+        .filter(|name| name.len() <= 200)
         .unwrap_or("project.vcut");
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     parent.join(format!(".{name}.tmp-{}-{counter}", std::process::id()))
@@ -293,6 +298,107 @@ mod long_path_tests {
         }
         fs::create_dir_all(&parent).unwrap();
         parent
+    }
+
+    #[test]
+    fn maximum_component_name_save_and_retry() {
+        let root = tempfile::tempdir().unwrap();
+        // 245 Cyrillic code units + one supplementary character + 8 ASCII = 255.
+        let name = format!("{}🎬abc.vcut", "я".repeat(245));
+        assert_eq!(name.encode_utf16().count(), 255);
+        let path = root.path().join(name);
+        let original = test_project();
+        let rev4 = ProjectRevision::new(4);
+        let rev5 = ProjectRevision::new(5);
+        let original_bytes = encode(&original, rev4).unwrap();
+        // Independent control: Windows accepts the destination component itself.
+        fs::write(&path, &original_bytes).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+        let mut changed = original.clone();
+        changed.name = "Changed maximum component".into();
+        assert!(save_new_atomic(&path, &changed, rev5).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+        let fault_result = save_atomic_with_fault(&path, &changed, rev5, SaveFault::BeforeReplace);
+        assert!(
+            matches!(&fault_result, Err(ProjectIoError::InjectedBeforeReplace)),
+            "staging must reach the injected fault: {fault_result:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        save_atomic(&path, &changed, rev5).unwrap();
+        assert_eq!(load(&path).unwrap().project, changed);
+        assert_eq!(load(&path).unwrap().revision, rev5);
+        fs::remove_file(&path).unwrap();
+        save_new_atomic(&path, &original, rev4).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn long_path_locked_destination_preserves_bytes_and_allows_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let parent = long_parent(root.path(), "locked.vcut", 270);
+        let path = parent.join("locked.vcut");
+        let project = test_project();
+        let rev4 = ProjectRevision::new(4);
+        let rev5 = ProjectRevision::new(5);
+        save_new_atomic(&path, &project, rev4).unwrap();
+        let before = fs::read(&path).unwrap();
+        // Permit reading, but disallow deletion/replacement while held.
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let mut changed = project.clone();
+        changed.name = "Retry after unlock".into();
+        let result = save_atomic(&path, &changed, rev5);
+        assert!(result.is_err(), "locked destination was replaced");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(load(&path).unwrap().revision, rev4);
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        drop(lock);
+        save_atomic(&path, &changed, rev5).unwrap();
+        assert_eq!(load(&path).unwrap().project, changed);
+        assert_eq!(load(&path).unwrap().revision, rev5);
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn long_path_concurrent_new_save_has_one_winner() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = long_parent(root.path(), "race.vcut", 270);
+        let path = parent.join("race.vcut");
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let handles = [4, 5].map(|rev| {
+                let barrier = &barrier;
+                let path = &path;
+                scope.spawn(move || {
+                    let mut project = test_project();
+                    project.name = format!("Writer {rev}");
+                    barrier.wait();
+                    (
+                        rev,
+                        save_new_atomic(path, &project, ProjectRevision::new(rev)),
+                    )
+                })
+            });
+            handles.map(|handle| handle.join().unwrap())
+        });
+        assert_eq!(
+            results.iter().filter(|(_, result)| result.is_ok()).count(),
+            1
+        );
+        let winner = results.iter().find(|(_, result)| result.is_ok()).unwrap().0;
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.revision, ProjectRevision::new(winner));
+        assert_eq!(loaded.project.name, format!("Writer {winner}"));
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        root.close().unwrap();
     }
 
     #[test]

@@ -15,6 +15,7 @@ async function chooseNativeDialog(ownerPid: number, title: string, selectedPath?
   if (selectedPath === undefined) args.push("-Cancel");
   else args.push("-SelectedPath", selectedPath);
   if (expectMissingFolderRejection) args.push("-ExpectMissingFolderRejection");
+  if (title === "Сохранить проект") args.push("-SaveDialog");
   try {
     const pending = runPicker("powershell.exe", args, { timeout: 20_000, windowsHide: true });
     // Windows PowerShell -File can wait indefinitely on a redirected, open stdin.
@@ -666,5 +667,99 @@ test("native GUI persists and relocates a project beyond Windows MAX_PATH", asyn
   await restarted.page.getByRole("button", { name: "Главная", exact: true }).click();
   await restarted.page.getByRole("button", { name: "Закрыть проект", exact: true }).click();
   await expect(restarted.page.getByRole("region", { name: "Текущий проект" })).toHaveCount(0);
+
+});
+
+
+test("native file pickers save and reopen a project beyond Windows MAX_PATH", async () => {
+  test.setTimeout(120000);
+  const initial = await connectTauri();
+  const ready = await initial.page.getByRole("heading", { name: "Ваши проекты" }).isVisible()
+    ? initial : await restartTauri(initial.state);
+  const { page, state } = ready;
+  let parent = path.join(path.dirname(state.projectPath), "direct-long-path-" + randomUUID().slice(0, 8));
+  while (path.join(parent, "Монтаж 🎬.vcut").length < 320) {
+    parent = path.join(parent, "Вложенная папка с пробелами");
+  }
+  mkdirSync(parent, { recursive: true });
+  const file = path.join(parent, "Монтаж 🎬.vcut");
+  expect(file.length).toBeGreaterThan(260);
+  console.log("Direct picker project UTF-16 length:", file.length);
+  const snapshot = () => invokeTauri<import("../src/generated/ipc").ProjectSnapshotDto>(page, "project_snapshot");
+  const home = page.getByRole("button", { name: "Главная", exact: true });
+  const save = page.getByRole("button", { name: "Save project", exact: true });
+  const open = page.getByRole("button", { name: "Открыть проект", exact: true });
+  const readDoc = (filePath: string) => {
+    const doc = JSON.parse(readFileSync(filePath, "utf8"));
+    expect(doc.schema_version).toBe(2);
+    return { project: doc.project, revision: doc.revision };
+  };
+  const close = async () => {
+    await home.click();
+    await page.getByRole("button", { name: "Закрыть проект", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Текущий проект" })).toHaveCount(0);
+  };
+  await page.getByLabel("Название проекта", { exact: true }).fill("Direct picker long path");
+  await page.getByRole("button", { name: "Создать проект", exact: true }).click();
+  await expect(home).toBeEnabled();
+  const source = path.join(state.mediaDir, "synthetic-1080p.mp4");
+  const sourceHash = createHash("sha256").update(readFileSync(source)).digest("hex");
+  await Promise.all([
+    chooseNativeDialog(state.pid, "Импорт файлов", source),
+    page.getByRole("button", { name: "Импорт", exact: true }).click(),
+  ]);
+  await expect.poll(async () => (await snapshot()).project.media.length).toBe(1);
+  await expect.poll(async () => (await snapshot()).project.sequences[0].tracks.flatMap(track => track.clips).length).toBeGreaterThan(0);
+  const imported = await snapshot();
+  await Promise.all([chooseNativeDialog(state.pid, "Сохранить проект", file), save.click()]);
+  await expect.poll(() => existsSync(file)).toBe(true);
+  await expect.poll(() => readDoc(file)).toEqual(imported);
+  await expect(home).toBeEnabled();
+  await close();
+  await Promise.all([chooseNativeDialog(state.pid, "Открыть проект", file), open.click()]);
+  await expect(home).toBeEnabled();
+  expect(await snapshot()).toEqual(imported);
+  await page.locator(".project-caption").click();
+  await page.keyboard.press("m");
+  await expect.poll(async () => (await snapshot()).revision).toBe(imported.revision + 1);
+  const edited = await snapshot();
+  await save.click();
+  await expect.poll(() => readDoc(file)).toEqual(edited);
+  await expect(home).toBeEnabled();
+  await close();
+  await Promise.all([chooseNativeDialog(state.pid, "Открыть проект", file), open.click()]);
+  await expect(home).toBeEnabled();
+  expect(await snapshot()).toEqual(edited);
+  expect(createHash("sha256").update(readFileSync(source)).digest("hex")).toBe(sourceHash);
+  expect(readdirSync(parent)).toEqual(["Монтаж 🎬.vcut"]);
+  await close();
+
+  // A file can be renamed externally to a legal component longer than the
+  // Project Home's 100-character project-name limit. Exercise that real input
+  // via the system picker, not by bypassing frontend IPC.
+  const maximumName = "я".repeat(245) + "🎬abc.vcut";
+  expect(maximumName.length).toBe(255);
+  const maximumFile = path.join(parent, maximumName);
+  renameSync(file, maximumFile);
+  expect(existsSync(file)).toBe(false);
+  expect(readDoc(maximumFile)).toEqual(edited);
+  console.log("Maximum filename UTF-16 length:", maximumName.length, "full path:", maximumFile.length);
+  await Promise.all([chooseNativeDialog(state.pid, "Открыть проект", maximumFile), open.click()]);
+  await expect(home).toBeEnabled();
+  expect(await snapshot()).toEqual(edited);
+  await page.locator(".project-caption").click();
+  await page.keyboard.press("m");
+  await expect.poll(async () => (await snapshot()).revision).toBe(edited.revision + 1);
+  const maximumEdited = await snapshot();
+  await save.click();
+  await expect.poll(() => readDoc(maximumFile)).toEqual(maximumEdited);
+  await expect(home).toBeEnabled();
+  await close();
+  await Promise.all([chooseNativeDialog(state.pid, "Открыть проект", maximumFile), open.click()]);
+  await expect(home).toBeEnabled();
+  expect(await snapshot()).toEqual(maximumEdited);
+  expect(createHash("sha256").update(readFileSync(source)).digest("hex")).toBe(sourceHash);
+  expect(readdirSync(parent)).toEqual([maximumName]);
+  await close();
 
 });

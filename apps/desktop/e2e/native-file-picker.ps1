@@ -2,7 +2,7 @@
   [Parameter(Mandatory=$true)][int]$OwnerPid,
   [Parameter(Mandatory=$true)][string]$Title,
   [string]$SelectedPath,
-  [switch]$Cancel, [switch]$ExpectMissingFolderRejection
+  [switch]$Cancel, [switch]$ExpectMissingFolderRejection, [switch]$SaveDialog
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
@@ -36,7 +36,7 @@ public static class ZeterPickerWindow {
   private static string ClassName(IntPtr hwnd) {
     var name = new StringBuilder(256); GetClassName(hwnd, name, name.Capacity); return name.ToString();
   }
-  public static void SetPath(IntPtr dialog, int owner, string path) {
+  public static void SetPath(IntPtr dialog, int owner, string path, bool saveDialog) {
     var edits = new System.Collections.Generic.List<IntPtr>();
     var controls = new StringBuilder();
     EnumChildWindows(dialog, delegate(IntPtr hwnd, IntPtr p) {
@@ -45,6 +45,9 @@ public static class ZeterPickerWindow {
       string cls = ClassName(hwnd);
       controls.AppendFormat("{0}:{1} ", GetDlgCtrlID(hwnd), cls);
       if (cls != "Edit") return true;
+      // IFileSaveDialog exposes the owned filename Edit (1001) in a ComboBox.
+      // Keep the existing open/folder criterion and require exactly one edit.
+      if (saveDialog && GetDlgCtrlID(hwnd) == 1001 && ClassName(GetParent(hwnd)) == "ComboBox") { edits.Add(hwnd); return true; }
       for (IntPtr parent = hwnd; parent != IntPtr.Zero && parent != dialog; parent = GetParent(parent)) {
         int id = GetDlgCtrlID(parent);
         if (id == 1148 || id == 1152) { edits.Add(hwnd); break; }
@@ -116,7 +119,7 @@ if ($Cancel) {
 if (!$SelectedPath) { throw 'A selected fixture path is required' }
 # Explorer dialogs do not consistently expose UIA ValuePattern. Address the
 # unique owned native Edit in the filename/folder host and read the text back.
-[ZeterPickerWindow]::SetPath($hwnd, $OwnerPid, $SelectedPath)
+[ZeterPickerWindow]::SetPath($hwnd, $OwnerPid, $SelectedPath, $SaveDialog.IsPresent)
 Write-Output 'Native file/folder path set and verified'
 [ZeterPickerWindow]::ClickOk($hwnd, $OwnerPid)
 Write-Output 'Native picker OK button clicked'
