@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
 import { connectTauri, invokeTauri } from "./tauri";
+import { captureProcessIdentity } from "./windows-processes";
+import { inspectWorkspace } from "./workspace-layout";
 
 type FixtureClip = {
   id: string;
@@ -31,7 +34,7 @@ type FixtureProject = {
   };
 };
 
-test("native paused composite matches FFmpeg export and retires after seek", async () => {
+test("native paused composite matches FFmpeg export and retires after seek", async ({}, testInfo) => {
   test.setTimeout(240_000);
   const { page, state } = await connectTauri();
   const project = JSON.parse(readFileSync(state.workflowProjectPath, "utf8")) as FixtureProject;
@@ -139,9 +142,29 @@ test("native paused composite matches FFmpeg export and retires after seek", asy
   await scrub(0.4);
   // The application also exposes the independent Background jobs status.
   // Scope to Preview's notice, not every accessibility status in the app.
-  const notice = page.locator(".preview-frame .preview-composite-notice");
+  const notice = page.getByTestId("preview-panel").locator(".preview-composite-notice");
   await expect(notice).toHaveAttribute("role", "status");
   await expect(notice).toContainText("FFmpeg");
+  await expect(notice).toBeVisible();
+  // The status must never paint over the authored picture, even on a shallow
+  // docked preview. Keep the existing independent FFmpeg pixel oracle below.
+  const inspectNotice = () => notice.evaluate((node) => {
+    const noticeRect = node.getBoundingClientRect();
+    const frame = node.closest(".preview-panel")!.querySelector(".preview-frame")!;
+    const frameRect = frame.getBoundingClientRect();
+    const panelRect = node.closest(".preview-panel")!.getBoundingClientRect();
+    return {
+      outsidePicture: !frame.contains(node),
+      disjoint: noticeRect.bottom <= frameRect.top || noticeRect.top >= frameRect.bottom ||
+        noticeRect.right <= frameRect.left || noticeRect.left >= frameRect.right,
+      insidePanel: noticeRect.left >= panelRect.left - 1 && noticeRect.right <= panelRect.right + 1 &&
+        noticeRect.top >= panelRect.top - 1 && noticeRect.bottom <= panelRect.bottom + 1,
+    };
+  });
+  const expectedNoticeGeometry = { outsidePicture: true, disjoint: true, insidePanel: true };
+  const geometry = await inspectNotice();
+  console.log("[composite notice geometry]", JSON.stringify(geometry));
+  expect(geometry).toEqual(expectedNoticeGeometry);
   await expect(page.locator(".preview-still-layers > video.preview-media")).toHaveCount(2);
   await expect(page.getByLabel("Нижний видеослой")).toHaveJSProperty("muted", true);
   await expect(page.locator(".preview-still-layers > img.preview-media")).toHaveCount(1);
@@ -487,4 +510,47 @@ test("native paused composite matches FFmpeg export and retires after seek", asy
     }
   }
   expect(await invokeTauri<unknown>(page, "project_snapshot")).toEqual(before);
+
+  // Exercise the real minimum Windows window, not a simulated CSS viewport.
+  // Return to the solid-color interval to keep the independent RGB oracle
+  // insensitive to interpolation across the synthetic seam at 4.2s.
+  await scrub(0.4);
+  await expect(composite).toBeVisible({ timeout: 90_000 });
+  const compositeNode = await composite.elementHandle();
+  expect(compositeNode).not.toBeNull();
+  const resize = (width: number, height: number) => {
+    expect(captureProcessIdentity(state.pid, state.app)).toEqual({ pid: state.pid, createdAt: state.createdAt });
+    execFileSync("powershell.exe", ["-NoProfile", "-File", fileURLToPath(new URL("./resize-owned-window.ps1", import.meta.url)),
+      "-OwnerPid", String(state.pid), "-CreatedAt", state.createdAt, "-Width", String(width), "-Height", String(height)],
+      { timeout: 10000, windowsHide: true });
+  };
+  try {
+    resize(1100, 700);
+    await expect.poll(async () => {
+      const { viewport } = await inspectWorkspace(page);
+      return viewport.width >= 1060 && viewport.width <= 1102 &&
+        viewport.height >= 630 && viewport.height <= 702;
+    }, { timeout: 5000 }).toBe(true);
+    await expect.poll(async () => (await inspectWorkspace(page)).problems, { timeout: 3000 }).toEqual([]);
+    await expect.poll(inspectNotice).toEqual(expectedNoticeGeometry);
+    await expect(composite).toBeVisible();
+    expect(await compositeNode!.evaluate(node => node === document.querySelector("video.preview-ffmpeg-composite"))).toBe(true);
+    const smallRgb = center(await page.locator(".preview-frame").screenshot({ animations: "disabled", scale: "css" }));
+    expect(smallRgb.length).toBe(exportedRgb.length);
+    for (let channel = 0; channel < exportedRgb.length; channel++) {
+      expect(Math.abs(smallRgb[channel] - exportedRgb[channel]),
+        "minimum native window RGB byte " + channel).toBeLessThanOrEqual(35);
+    }
+    const metrics = await inspectWorkspace(page);
+    console.log("[minimum composite workspace]", JSON.stringify(metrics));
+    const screenshotPath = path.join(path.dirname(disposableProject), "minimum-composite-workspace.png");
+    const metricsPath = path.join(path.dirname(disposableProject), "minimum-composite-metrics.json");
+    await page.screenshot({ path: screenshotPath });
+    writeFileSync(metricsPath, JSON.stringify(metrics, null, 2));
+    await testInfo.attach("minimum-composite-workspace", { path: screenshotPath, contentType: "image/png" });
+    await testInfo.attach("minimum-composite-metrics", { path: metricsPath, contentType: "application/json" });
+    expect(await invokeTauri<unknown>(page, "project_snapshot")).toEqual(before);
+  } finally {
+    resize(1440, 900);
+  }
 });
