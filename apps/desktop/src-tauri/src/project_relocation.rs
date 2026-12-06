@@ -514,6 +514,125 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn long_path_project_service_and_move_preserve_revisions_and_media() {
+        use editor_core::RequestId;
+        use std::os::windows::ffi::OsStrExt;
+
+        let dir = tempdir().unwrap();
+        let deep = |label: &str| {
+            let mut path = dir.path().join(label);
+            while path.join("Интервью.vcut").as_os_str().encode_wide().count() < 270 {
+                path = path.join("nested-project-folder-0123456789");
+            }
+            fs::create_dir_all(&path).unwrap();
+            path
+        };
+        let old = deep("Старое расположение");
+        let new = deep("Новое расположение");
+        let source = old.join("Интервью.vcut");
+        let target = new.join("Интервью.vcut");
+        let media = old.join("source.mp4");
+        let media2 = old.join("source2.mp4");
+        fs::write(&media, b"source fixture").unwrap();
+        fs::write(&media2, b"second fixture").unwrap();
+
+        let mut service = ProjectService::empty();
+        let initial = service.create_new_at("Интервью", &source).unwrap();
+        assert_eq!(service.current_path(), Some(source.as_path()));
+        assert!(service.create_new_at("Collision", &source).is_err());
+        assert_eq!(service.snapshot().unwrap().project, initial.project);
+        assert_eq!(service.snapshot().unwrap().revision, initial.revision);
+
+        service
+            .import_media(
+                RequestId::new(),
+                initial.revision,
+                media_ref(&media, "source.mp4", fs::metadata(&media).unwrap().len()),
+            )
+            .unwrap();
+        let saved = service.save(&source).unwrap();
+        let canonical_bytes = fs::read(&source).unwrap();
+        assert_eq!(saved.revision, ProjectRevision::new(1));
+        service
+            .import_media(
+                RequestId::new(),
+                saved.revision,
+                media_ref(&media2, "source2.mp4", fs::metadata(&media2).unwrap().len()),
+            )
+            .unwrap();
+        let edited = service.snapshot().unwrap();
+        let snapshot = service
+            .write_recovery_snapshot(&old, 1_700_000_000_000)
+            .unwrap();
+        let recovery_bytes = fs::read(&snapshot.path).unwrap();
+
+        let mut reopened = ProjectService::empty();
+        let canonical = reopened.open(&source).unwrap();
+        assert_eq!(canonical.project, saved.project);
+        assert_eq!(canonical.revision, saved.revision);
+        let candidates = reopened.recovery_candidates(&old).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].revision, edited.revision);
+        let recovered = reopened
+            .open_recovery(&source, &candidates[0].path)
+            .unwrap();
+        assert_eq!(recovered.project, edited.project);
+        assert_eq!(recovered.revision, ProjectRevision::new(2));
+        assert_eq!(fs::read(&source).unwrap(), canonical_bytes);
+
+        fs::write(&target, b"protected").unwrap();
+        assert!(move_project(&source, &target, |_, _| Ok(())).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"protected");
+        assert_eq!(fs::read(&source).unwrap(), canonical_bytes);
+        fs::remove_file(&target).unwrap();
+        let moved = move_project(&source, &target, |project, base| {
+            for item in &mut project.media {
+                match project_io::resolve_media(item, base) {
+                    project_io::MediaResolution::Resolved(path) => {
+                        item.absolute_path = path.to_string_lossy().into_owned();
+                    }
+                    _ => return Err("unavailable".into()),
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(!source.exists());
+        assert_eq!(
+            fs::read(moved.backup_path.unwrap()).unwrap(),
+            canonical_bytes
+        );
+        assert_eq!(fs::read(&snapshot.path).unwrap(), recovery_bytes);
+        let mut destination = ProjectService::empty();
+        let moved_project = destination.open(&target).unwrap();
+        assert_eq!(moved_project.project.id, saved.project.id);
+        assert_eq!(moved_project.revision, saved.revision);
+        let candidates = destination.recovery_candidates(&new).unwrap();
+        assert_eq!(candidates.len(), 1);
+        let recovered = destination
+            .open_recovery(&target, &candidates[0].path)
+            .unwrap();
+        assert_eq!(recovered.revision, edited.revision);
+        assert_eq!(recovered.project.media.len(), 2);
+        for (item, expected) in recovered.project.media.iter().zip([&media, &media2]) {
+            assert_eq!(
+                fs::canonicalize(&item.absolute_path).unwrap(),
+                fs::canonicalize(expected).unwrap()
+            );
+            assert_eq!(
+                fs::canonicalize(new.join(item.project_relative_path.as_ref().unwrap())).unwrap(),
+                fs::canonicalize(expected).unwrap()
+            );
+        }
+        destination.save(&target).unwrap();
+        assert_eq!(project_io::load(&target).unwrap().revision, edited.revision);
+        assert_eq!(fs::read(&media).unwrap(), b"source fixture");
+        assert_eq!(fs::read(&media2).unwrap(), b"second fixture");
+        dir.close().unwrap();
+    }
+
     #[test]
     fn move_rejects_missing_media_and_destination_recovery_conflict_without_modifying_source() {
         let dir = tempdir().unwrap();
