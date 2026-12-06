@@ -365,13 +365,32 @@ test("runs the real MVP import edit save and reopen workflow in Tauri", async ()
   await expect(page.locator(".timeline-clip-video")).toHaveCount(2);
 
   const playhead = page.getByRole("slider", { name: "Timeline playhead" });
-  const rulerBox = await playhead.boundingBox();
-  if (!rulerBox) throw new Error("timeline ruler has no layout box");
-  await page.mouse.click(
-    rulerBox.x + 132 + 200,
-    rulerBox.y + rulerBox.height / 2,
-  );
-  await expect(playhead).toHaveAttribute("aria-valuenow", "2000000");
+  // CI's 1028x749 client viewport had scrollTop=33 after Duplicate:
+  // the 27px ruler was fully clipped, but boundingBox still returned it.
+  // Reproduce that layout on large displays as well. A real locator pointer
+  // click must scroll the requested ruler point into view and hit it.
+  const timelineScroll = page.locator(".timeline-scroll");
+  const originalMaxHeight = await timelineScroll.evaluate(node => node.style.maxHeight);
+  try {
+    await timelineScroll.evaluate(node => {
+      node.style.maxHeight = "100px";
+      const ruler = node.querySelector<HTMLElement>(".timeline-ruler-interactive");
+      if (!ruler) throw new Error("timeline ruler missing");
+      node.scrollTop = ruler.offsetHeight + 6;
+    });
+    expect(await playhead.evaluate(node => {
+      const viewport = node.closest(".timeline-scroll");
+      if (!viewport) throw new Error("timeline scroll container missing");
+      return node.getBoundingClientRect().bottom <= viewport.getBoundingClientRect().top;
+    })).toBe(true);
+    await playhead.click({ position: { x: 132 + 200, y: 8 } });
+    await expect(playhead).toHaveAttribute("aria-valuenow", "2000000");
+  } finally {
+    await timelineScroll.evaluate((node, value) => {
+      node.style.maxHeight = value;
+      node.scrollTop = 0;
+    }, originalMaxHeight);
+  }
   const timecode = page.getByRole("textbox", { name: "Таймкод таймлайна" });
   await expect(timecode).toHaveValue("00:00:02:00");
   // A transient frame seek must not change the Rust project revision.
