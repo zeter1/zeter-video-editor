@@ -125,30 +125,55 @@ test("native WebView2 creates and edits a title, Undo/Redo and .vcut retain cont
   // remain unchanged until pointer up, then record exactly one SetTransform.
   const titleGlyph = page.getByTestId(`preview-title-${created.id}`);
   await expect(titleGlyph).toBeVisible();
-  const bbox = await titleGlyph.boundingBox();
-  if (!bbox) throw new Error("The title glyph is missing from Preview");
-  // A professional title is draggable from its whole text box, including
-  // whitespace between glyphs (not only from painted letter shapes).
-  const hitTarget = await page.evaluate(({ x, y }) =>
-    document.elementFromPoint(x, y)?.getAttribute("data-testid"), {
-      x: bbox.x + bbox.width / 2, y: bbox.y + bbox.height / 2,
+  const hitProbe = await titleGlyph.evaluate((title) => {
+    const rect = title.getBoundingClientRect();
+    const describe = (element: Element) => ({
+      tag: element.tagName,
+      testId: element.getAttribute("data-testid"),
+      className: element.getAttribute("class"),
+      pointerEvents: getComputedStyle(element).pointerEvents,
     });
-  expect(hitTarget).toBe(`preview-title-${created.id}`);
-  const original = titles(await invokeTauri<TitleSnapshot>(page, "project_snapshot"), sequenceId)
+    const points = [0.1, 0.5, 0.9].flatMap((fx) => [0.1, 0.5, 0.9].map((fy) => {
+      const x = rect.x + rect.width * fx;
+      const y = rect.y + rect.height * fy;
+      const hit = document.elementFromPoint(x, y);
+      return {
+        x, y,
+        // A multiline SVG text may return a child tspan at fractional scales.
+        // Only the actual topmost hit or its ancestor title may own the point.
+        owned: hit !== null && (hit === title || title.contains(hit)),
+        hit: hit ? describe(hit) : null,
+        stack: document.elementsFromPoint(x, y).map(describe),
+      };
+    }));
+    return {
+      center: points[4], points,
+      viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
+      bounds: rect.toJSON(),
+      toolbar: document.querySelector(".preview-title-toolbar")?.getBoundingClientRect().toJSON(),
+    };
+  });
+  // Cover both text rows, intervening whitespace, and horizontal whitespace.
+  // An unrelated overlapping element still fails, even if the title is behind it.
+  expect(hitProbe.points.filter((point) => !point.owned),
+    "Actual title hit areas: " + JSON.stringify(hitProbe)).toEqual([]);
+  const { x, y } = hitProbe.center;
+  const beforeDrag = await invokeTauri<TitleSnapshot>(page, "project_snapshot");
+  const original = titles(beforeDrag, sequenceId)
     .find((title) => title.id === created.id)!.transform;
-  await page.mouse.move(bbox.x + bbox.width / 2, bbox.y + bbox.height / 2);
+  await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(bbox.x + bbox.width / 2 + 48,
-    bbox.y + bbox.height / 2 + 24, { steps: 5 });
-  const duringDrag = titles(await invokeTauri<TitleSnapshot>(page, "project_snapshot"), sequenceId)
-    .find((title) => title.id === created.id)!.transform;
-  expect(duringDrag).toEqual(original);
+  await page.mouse.move(x + 48, y + 24, { steps: 5 });
+  const duringDrag = await invokeTauri<TitleSnapshot>(page, "project_snapshot");
+  expect(duringDrag).toEqual(beforeDrag);
   await page.mouse.up();
   await expect.poll(async () => titles(
     await invokeTauri<TitleSnapshot>(page, "project_snapshot"), sequenceId,
   ).find((title) => title.id === created.id)?.transform.position_x ?? 0)
     .toBeGreaterThan(original.position_x + 0.05);
-  const moved = titles(await invokeTauri<TitleSnapshot>(page, "project_snapshot"), sequenceId)
+  const afterDrag = await invokeTauri<TitleSnapshot>(page, "project_snapshot");
+  expect(afterDrag.revision).toBe(beforeDrag.revision + 1);
+  const moved = titles(afterDrag, sequenceId)
     .find((title) => title.id === created.id)!.transform;
   expect(moved.position_y).toBeGreaterThan(original.position_y);
 
