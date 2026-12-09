@@ -85,9 +85,24 @@ jobs:
           $env:ZETER_TEST_FFMPEG_DIR = Split-Path $paths.ffmpeg -Parent
           cargo test --workspace
 
-      - name: Frontend tests
-        run: npm test -- --run
+      - name: Frontend tests with coverage
+        shell: pwsh
         working-directory: apps/desktop
+        run: |
+          npm test -- --run --maxWorkers=2 --coverage --reporter=default --reporter=junit --outputFile.junit=coverage/junit.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e 'const {total} = require(process.argv[1]); if (!(total.lines.covered > 0)) throw new Error("Missing source coverage");' ./coverage/coverage-summary.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path coverage/junit.xml -PathType Leaf)) { throw "Missing frontend JUnit report" }
+
+      - name: Upload frontend coverage
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: zeter-coverage
+          path: |
+            apps/desktop/coverage/coverage-summary.json
+            apps/desktop/coverage/junit.xml
+          if-no-files-found: error
 
       # Run the SAME complete native acceptance suite across four Playwright
       # shards. Each command starts a fresh Tauri/WebView2/CDP process, limiting
