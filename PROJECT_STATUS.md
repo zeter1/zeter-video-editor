@@ -1,3 +1,10 @@
+# CI — покрытие frontend
+
+- Основа ветки: `main` `9d171a064f17e1e8750d7b7fbc78c777ac1db49e`. Версия приложения: `0.1.0-alpha.59`, предварительная.
+- Ветка `codex/coverage-zeter-video-editor`: существующий Vitest-прогон формирует покрытие и JUnit в артефакте `zeter-coverage`.
+- Локальный прогон Vitest с двумя workers прошёл 401/401 тестов в 76 файлах. Оба отчёта прочитаны, покрытие 3360/3956 строк. Проверка версии прошла.
+- При интеграции проверить GitHub Actions и наличие обоих файлов для точного SHA. Rust, WebView2 и сборку NSIS выполняет прежний CI.
+
 # CURRENT PRODUCT DEVELOPMENT — ZVE-038 / 0.1.0-alpha.59 (2026-12-06)
 - **BASE VERIFIED:** PR #125 merged; GitHub/Windows main 1b7913afac6baaf286745c176c47f8f38e73441f; exact post-merge CI #47550059829 terminal SUCCESS. This supersedes historical alpha.58 HOLD entries below. Branch feat/zve-038-unified-timecode-20261206, alpha.59 candidate; no merge/install/sign/tag/release.
 - **IMPLEMENTED:** shared editable non-drop HH:MM:SS:FF in Preview and Timeline, integer/fractional FPS, one transient playhead and atomic seek serial. Enter commits and pauses/exits A/B loop, Escape/blur cancel, drag guard, shared safe seek extent separate from playable end, retired clock callbacks ignored, no Rust/API/project schema/dependency change. Draft preserved across live updates, focus captures displayed value; toolbar wraps rather than clipping controls.
