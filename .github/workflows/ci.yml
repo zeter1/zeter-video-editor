@@ -95,15 +95,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path coverage/junit.xml -PathType Leaf)) { throw "Missing frontend JUnit report" }
 
-      - name: Upload frontend coverage
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: zeter-coverage
-          path: |
-            apps/desktop/coverage/coverage-summary.json
-            apps/desktop/coverage/junit.xml
-          if-no-files-found: error
-
       # Run the SAME complete native acceptance suite across four Playwright
       # shards. Each command starts a fresh Tauri/WebView2/CDP process, limiting
       # long-lived native decoder/GPU state: CI has intermittently lost the
@@ -187,3 +178,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Upload frontend coverage
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: zeter-coverage
+          path: |
+            apps/desktop/coverage/coverage-summary.json
+            apps/desktop/coverage/junit.xml
+          if-no-files-found: error
